@@ -156,6 +156,7 @@ impl SortBy {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TopMenu {
+    Star,
     Views,
     Filter,
     Sort,

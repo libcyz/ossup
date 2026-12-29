@@ -10,12 +10,12 @@
   <a href="#参考">参考</a> ·
   <a href="https://github.com/libcyz/ossup/releases">Releases</a>
 </p>
-**OSSUP** 是一个原生跨平台阿里云 OSS 桌面客户端，由纯 C11 核心库 (`libossup`) 与 GPUI 原生 GPU 渲染界面驱动，支持 Windows、macOS 与 Linux。
+OSSUP 是一个原生跨平台阿里云 OSS 桌面客户端，由纯 C11 核心库 libossup 与 GPUI 原生 GPU 渲染界面驱动，支持 Windows、macOS 与 Linux。
 
 - **原生轻量**：零 Electron、零 WebView，支持网格 / 详情 / 紧凑列表 / 平铺四种虚拟化视图与按需缩略图加载。
 - **TUN 绕行直连**：自动探测物理网卡出口路由，绕过系统代理/虚拟网卡直连 OSS。
-- **云端即时预览**：支持代码 / JSON / CSV 表格 / Markdown / 图片 / HTTP Range 远程 ZIP 浏览与 `libmpv` 边下边播。
-- **双引擎传输**：单文件内置 `libcurl` 流式上传下载，整目录与大文件自动调度 `ossutil` v2。
+- **云端即时预览**：支持代码 / JSON / CSV 表格 / Markdown / 图片 / HTTP Range 远程 ZIP 浏览与 libmpv 边下边播。
+- **双引擎传输**：单文件内置 libcurl流式上传下载，整目录与大文件自动调度 ossutil。
 - **多账号管理**：多账号快速切换、Bucket 滚动懒加载、目录收藏（Star）与临时链接生成。
 
 <p align="center">

@@ -29,17 +29,22 @@ impl OssupApp {
             ICON_FOLDER
         };
         let filter_active = self.category_filter != CategoryFilter::All;
+        let current_starred = !self.current_bucket.is_empty()
+            && self
+                .stars
+                .iter()
+                .any(|s| s.bucket == self.current_bucket && s.prefix == self.current_prefix);
 
         // Exact pixel budget prevents right-side controls from clipping at any window width.
         let inner_w = (workspace_w - 24.0).max(240.0);
-        let compact_views = inner_w < 500.0;
-        let show_nav_arrows = inner_w >= 360.0;
-        let show_center = inner_w >= 580.0;
+        let compact_views = inner_w < 530.0;
+        let show_nav_arrows = inner_w >= 390.0;
+        let show_center = inner_w >= 620.0;
 
         let views_w = if compact_views { 48.0 } else { 98.0 };
-        let right_w = 28.0 * 3.0 + views_w + 5.0 * 3.0;
+        let right_w = 28.0 * 4.0 + views_w + 5.0 * 4.0;
         let center_w = if show_center {
-            (inner_w - 460.0).clamp(120.0, 220.0)
+            (inner_w - 495.0).clamp(120.0, 220.0)
         } else {
             0.0
         };
@@ -319,13 +324,29 @@ impl OssupApp {
                                 }),
                         )
                     })
-                    // Right group: Views, Filter, Sort, Inspector
+                    // Right group: Star, Views, Filter, Sort, Inspector
                     .child(
                         div()
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap(px(5.))
+                            .child(
+                                icon_btn(
+                                    "btn-star",
+                                    ui_icons::STAR,
+                                    15.,
+                                    if current_starred || self.open_menu == Some(TopMenu::Star) {
+                                        theme::accent()
+                                    } else {
+                                        theme::text_dull()
+                                    },
+                                    self.open_menu == Some(TopMenu::Star),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_top_menu(TopMenu::Star, cx);
+                                })),
+                            )
                             .child(
                                 div()
                                     .id("btn-views")
@@ -444,12 +465,15 @@ impl OssupApp {
         workspace_w: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let raw_right: f32 = match menu {
-            TopMenu::Views => 111.,
-            TopMenu::Filter => 78.,
-            TopMenu::Sort => 45.,
+        let inner_w = (workspace_w - 24.0).max(240.0);
+        let views_w = if inner_w < 530.0 { 48.0 } else { 98.0 };
+        let (panel_w, raw_right): (f32, f32) = match menu {
+            TopMenu::Star => (220.0, 111.0 + views_w + 5.0),
+            TopMenu::Views => (164.0, 111.0),
+            TopMenu::Filter => (164.0, 78.0),
+            TopMenu::Sort => (164.0, 45.0),
         };
-        let right_off = raw_right.min((workspace_w - 176.0).max(12.0));
+        let right_off = raw_right.min((workspace_w - panel_w - 12.0).max(12.0));
 
         let mut panel = div()
             .id("top-menu-overlay")
@@ -457,7 +481,7 @@ impl OssupApp {
             .absolute()
             .top(px(52.))
             .right(px(right_off))
-            .w(px(164.))
+            .w(px(panel_w))
             .p(px(4.))
             .rounded(px(10.))
             .bg(theme::bg_menu())
@@ -468,6 +492,159 @@ impl OssupApp {
             .gap(px(2.));
 
         match menu {
+            TopMenu::Star => {
+                let has_loc = !self.current_bucket.is_empty();
+                let current_starred = has_loc
+                    && self
+                        .stars
+                        .iter()
+                        .any(|s| s.bucket == self.current_bucket && s.prefix == self.current_prefix);
+                let cur_bucket = self.current_bucket.clone();
+                let cur_prefix = self.current_prefix.clone();
+                let stars = self.stars.clone();
+
+                if has_loc {
+                    panel = panel
+                        .child(
+                            div()
+                                .id("star-menu-toggle-cur")
+                                .h(px(30.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .hover(|s| s.bg(theme::bg_hover()))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_xs()
+                                .text_color(if current_starred {
+                                    theme::accent()
+                                } else {
+                                    theme::text()
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_star_current(cx);
+                                }))
+                                .child(ui_icon(
+                                    ui_icons::STAR,
+                                    13.,
+                                    if current_starred {
+                                        theme::accent()
+                                    } else {
+                                        theme::text_dull()
+                                    },
+                                ))
+                                .child(if current_starred {
+                                    "取消收藏当前目录"
+                                } else {
+                                    "收藏当前目录"
+                                }),
+                        )
+                        .child(div().my(px(2.)).w_full().h(px(1.)).bg(theme::border()));
+                }
+
+                if stars.is_empty() {
+                    panel = panel.child(
+                        div()
+                            .px(px(8.))
+                            .py(px(8.))
+                            .text_xs()
+                            .text_color(theme::text_faint())
+                            .child("暂无收藏目录"),
+                    );
+                } else {
+                    panel = panel.child(
+                        div()
+                            .id("star-menu-scroll")
+                            .max_h(px(260.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(stars.into_iter().enumerate().map(|(i, s)| {
+                                let active = cur_bucket == s.bucket && cur_prefix == s.prefix;
+                                let sb_open = s.bucket.clone();
+                                let sp_open = s.prefix.clone();
+                                let sb_del = s.bucket.clone();
+                                let sp_del = s.prefix.clone();
+                                let sn_del = s.name.clone();
+                                div()
+                                    .w_full()
+                                    .h(px(30.))
+                                    .px(px(6.))
+                                    .rounded(px(6.))
+                                    .when(active, |d| d.bg(theme::bg_selected()))
+                                    .hover(|st| st.bg(theme::bg_hover()))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .id(("tstar", i))
+                                            .min_w_0()
+                                            .flex_1()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(7.))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_menu = None;
+                                                this.navigate_to(
+                                                    sb_open.clone(),
+                                                    sp_open.clone(),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                img(SharedString::from(ICON_FOLDER))
+                                                    .size(px(15.))
+                                                    .flex_shrink_0()
+                                                    .object_fit(ObjectFit::Contain),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(if active {
+                                                        theme::accent()
+                                                    } else {
+                                                        theme::text()
+                                                    })
+                                                    .child(s.name),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("tstar-rm", i))
+                                            .size(px(20.))
+                                            .flex_shrink_0()
+                                            .rounded(px(5.))
+                                            .hover(|st| st.bg(theme::bg_box()))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_star_location(
+                                                    sb_del.clone(),
+                                                    sp_del.clone(),
+                                                    sn_del.clone(),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(ui_icon(
+                                                ui_icons::CLOSE,
+                                                11.,
+                                                theme::text_faint(),
+                                            )),
+                                    )
+                            })),
+                    );
+                }
+            }
             TopMenu::Views => {
                 let modes = [ViewMode::Grid, ViewMode::Details, ViewMode::List, ViewMode::Tiles];
                 panel = panel.children(modes.into_iter().enumerate().map(|(i, m)| {
