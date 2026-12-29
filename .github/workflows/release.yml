@@ -13,7 +13,6 @@ permissions:
   contents: write
 
 env:
-  # Bump this to ship a newer ossutil with every platform.
   OSSUTIL_VERSION: "2.4.0"
 
 jobs:
@@ -22,24 +21,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # AppImage 下载即用（chmod +x 后直接运行），RPM 给 dnf 安装。
-          # 用 22.04 构建：AppImage 只能跑在 glibc 不低于构建机的系统上，越老兼容越广
-          - name: linux
-            os: ubuntu-22.04
-            bundles: appimage,rpm
-            target: ""
-            out: src-tauri/target/release/bundle/appimage/*.AppImage src-tauri/target/release/bundle/rpm/*.rpm
-          - name: windows-nsis
-            os: windows-latest
-            bundles: nsis
-            target: ""
-            out: src-tauri/target/release/bundle/nsis/*.exe
-          # 一个 universal dmg 同时支持 Apple 芯片和 Intel
-          - name: macos-universal
+          - name: linux-x86_64
+            os: ubuntu-24.04
+          - name: macos-arm64
             os: macos-latest
-            bundles: dmg
-            target: universal-apple-darwin
-            out: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          - name: windows-x86_64
+            os: windows-latest
 
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -51,51 +38,97 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Tauri system dependencies
+      - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            libssl-dev \
-            libdbus-1-dev \
-            pkg-config \
-            patchelf \
             build-essential \
-            curl wget file unzip
+            cmake \
+            ninja-build \
+            pkg-config \
+            libcurl4-openssl-dev \
+            libssl-dev \
+            zlib1g-dev \
+            libmpv-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            curl unzip
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install cmake ninja pkg-config openssl@3
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          echo "OPENSSL_ROOT_DIR=${OPENSSL_PREFIX}" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=${OPENSSL_PREFIX}/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
+          # Keep the macOS .app self-contained without bundling 40+ Homebrew FFmpeg dylibs.
+          echo "OSSUP_ENABLE_MPV=OFF" >> "$GITHUB_ENV"
+
+      - name: Cache Windows vcpkg packages
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
         with:
-          node-version: 22
-          cache: npm
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-x64-windows-curl-openssl-zlib-v1
+
+      - name: Install Windows dependencies (vcpkg)
+        if: runner.os == 'Windows'
+        run: |
+          VCPKG_DIR="$(cygpath -m "$VCPKG_INSTALLATION_ROOT")"
+          CACHE_DIR="$(cygpath -m "$RUNNER_TEMP/vcpkg-cache")"
+          mkdir -p "$CACHE_DIR"
+          export VCPKG_DEFAULT_BINARY_CACHE="$CACHE_DIR"
+          "$VCPKG_DIR/vcpkg.exe" install curl:x64-windows openssl:x64-windows zlib:x64-windows
+          echo "CMAKE_TOOLCHAIN_FILE=${VCPKG_DIR}/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
+          echo "VCPKG_TARGET_TRIPLET=x64-windows" >> "$GITHUB_ENV"
+          echo "VCPKG_INSTALLED_DIR=${VCPKG_DIR}/installed" >> "$GITHUB_ENV"
+          echo "OSSUP_ENABLE_MPV=OFF" >> "$GITHUB_ENV"
+          echo "${VCPKG_DIR}/installed/x64-windows/bin" >> "$GITHUB_PATH"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: ui-gpui -> target
           key: ${{ matrix.name }}
 
-      - name: Install frontend dependencies
-        run: npm ci
+      - name: Build & test C core (libossup)
+        run: |
+          cmake_args=(
+            -S core
+            -B core/build
+            -DCMAKE_BUILD_TYPE=Release
+            -DOSSUP_ENABLE_ASAN=OFF
+            -DOSSUP_BUILD_TESTS=ON
+            -DOSSUP_ENABLE_MPV="${OSSUP_ENABLE_MPV:-ON}"
+          )
+          if [ -n "${CMAKE_TOOLCHAIN_FILE:-}" ]; then
+            cmake_args+=("-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
+          fi
+          if [ -n "${VCPKG_TARGET_TRIPLET:-}" ]; then
+            cmake_args+=("-DVCPKG_TARGET_TRIPLET=${VCPKG_TARGET_TRIPLET}")
+          fi
+          if [ -n "${OPENSSL_ROOT_DIR:-}" ]; then
+            cmake_args+=("-DOPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}")
+          fi
+          cmake "${cmake_args[@]}"
+          cmake --build core/build --config Release
+          ctest --test-dir core/build -C Release --output-on-failure
 
-      # binaries/ 不进仓库，按平台现取。Windows 会在编译期把 ossutil.exe
-      # include_bytes! 进 exe，所以这一步必须在构建之前。
       - name: Fetch ossutil
         run: |
           tmp="$RUNNER_TEMP"
-          # Git Bash 下 RUNNER_TEMP 是 D:\a\_temp，换成 D:/a/_temp 让 curl 和 7z 都认
           [ "$RUNNER_OS" = "Windows" ] && tmp="$(cygpath -m "$tmp")"
-          # $(…) 里 bash -e 不生效，每步显式 return，失败才能中止整步
           fetch() {
             local plat="$1" dir="$tmp/ossutil-$1"
             curl -fsSL -o "$dir.zip" \
@@ -107,51 +140,126 @@ jobs:
             fi
             echo "$dir/ossutil-${OSSUTIL_VERSION}-${plat}"
           }
-          mkdir -p "$tmp" src-tauri/binaries
+          mkdir -p "$tmp" binaries
           case "$RUNNER_OS" in
             Linux)
               d="$(fetch linux-amd64)"
-              install -m 0755 "$d/ossutil" src-tauri/binaries/ossutil
-              src-tauri/binaries/ossutil version
+              install -m 0755 "$d/ossutil" binaries/ossutil
+              binaries/ossutil version
+              ;;
+            macOS)
+              d="$(fetch mac-arm64)"
+              install -m 0755 "$d/ossutil" binaries/ossutil
+              binaries/ossutil version
               ;;
             Windows)
               d="$(fetch windows-amd64)"
-              cp "$d/ossutil.exe" src-tauri/binaries/ossutil.exe
-              src-tauri/binaries/ossutil.exe version
-              ;;
-            macOS)
-              arm="$(fetch mac-arm64)"
-              x64="$(fetch mac-amd64)"
-              lipo -create "$arm/ossutil" "$x64/ossutil" -output src-tauri/binaries/ossutil
-              chmod 0755 src-tauri/binaries/ossutil
-              lipo -info src-tauri/binaries/ossutil
-              src-tauri/binaries/ossutil version
+              cp "$d/ossutil.exe" binaries/ossutil.exe
+              binaries/ossutil.exe version
               ;;
           esac
 
-      - name: Build
+      - name: Test & build GPUI client
         run: |
-          args=(--bundles "${{ matrix.bundles }}")
-          if [ -n "${{ matrix.target }}" ]; then
-            args+=(--target "${{ matrix.target }}")
+          extra_flags=()
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            extra_flags+=(--features x11)
           fi
-          npm run tauri build -- "${args[@]}"
+          cargo test --manifest-path ui-gpui/Cargo.toml "${extra_flags[@]}"
+          cargo build --release --manifest-path ui-gpui/Cargo.toml "${extra_flags[@]}"
 
-      # 产物名里的中文 productName 到了 GitHub Release 会被吞成 "OSS."，
-      # 统一换成 ossup-<版本...>
-      - name: Collect
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist-release stage/ossup/binaries
+          install -m 0755 ui-gpui/target/release/ossup-gpui stage/ossup/ossup-gpui
+          install -m 0755 binaries/ossutil stage/ossup/binaries/ossutil
+          cp -r public/spacedrive stage/ossup/spacedrive
+          cp ui-gpui/assets/icon.png stage/ossup/icon.png
+          cat > stage/ossup/ossup.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=OSSUP
+          Comment=Aliyun OSS Native Client
+          Exec=ossup-gpui
+          Icon=ossup
+          Terminal=false
+          Categories=Utility;Network;
+          StartupWMClass=ossup
+          EOF
+          tar -C stage -czf dist-release/ossup-linux-x86_64.tar.gz ossup
+          ls -lh dist-release/
+
+      - name: Package macOS DMG
+        if: runner.os == 'macOS'
         run: |
           mkdir -p dist-release
-          shopt -s nullglob
-          files=(${{ matrix.out }})
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "no bundle produced" >&2
-            exit 1
+          APP="stage/OSSUP.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/binaries" "$APP/Contents/Frameworks"
+
+          install -m 0755 ui-gpui/target/release/ossup-gpui "$APP/Contents/MacOS/ossup-gpui"
+          install -m 0755 binaries/ossutil "$APP/Contents/Resources/binaries/ossutil"
+          cp -r public/spacedrive "$APP/Contents/Resources/spacedrive"
+
+          # Bundle Homebrew libcrypto into Contents/Frameworks so OSSUP.app runs standalone.
+          CRYPTO_PATH="$(otool -L "$APP/Contents/MacOS/ossup-gpui" | awk '/libcrypto/ {print $1; exit}')"
+          if [ -n "$CRYPTO_PATH" ] && [ -f "$CRYPTO_PATH" ]; then
+            CRYPTO_BASE="$(basename "$CRYPTO_PATH")"
+            cp "$CRYPTO_PATH" "$APP/Contents/Frameworks/$CRYPTO_BASE"
+            chmod 644 "$APP/Contents/Frameworks/$CRYPTO_BASE"
+            install_name_tool -id "@executable_path/../Frameworks/$CRYPTO_BASE" "$APP/Contents/Frameworks/$CRYPTO_BASE"
+            install_name_tool -change "$CRYPTO_PATH" "@executable_path/../Frameworks/$CRYPTO_BASE" "$APP/Contents/MacOS/ossup-gpui"
           fi
-          for f in "${files[@]}"; do
-            base="$(basename "$f")"
-            cp "$f" "dist-release/ossup-$(printf '%s' "$base" | sed -E 's/^[^_-]*[_-]//')"
+          otool -L "$APP/Contents/MacOS/ossup-gpui"
+
+          # Generate macOS AppIcon.icns from the Liquid Glass PNG icon.
+          ICONSET="stage/AppIcon.iconset"
+          mkdir -p "$ICONSET"
+          for sz in 16 32 128 256 512; do
+            sips -z "$sz" "$sz" ui-gpui/assets/icon.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+            sz2=$((sz * 2))
+            if [ "$sz2" -le 512 ]; then
+              sips -z "$sz2" "$sz2" ui-gpui/assets/icon.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+            fi
           done
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+
+          cat > "$APP/Contents/Info.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDisplayName</key><string>OSSUP</string>
+            <key>CFBundleExecutable</key><string>ossup-gpui</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundleIdentifier</key><string>com.callisto.ossup</string>
+            <key>CFBundleName</key><string>OSSUP</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>LSMinimumSystemVersion</key><string>13.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          codesign --force --deep --sign - "$APP"
+          mkdir -p dmg-root
+          cp -R "$APP" dmg-root/
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname "OSSUP" -srcfolder dmg-root -ov -format UDZO dist-release/ossup-macos-arm64.dmg
+          ls -lh dist-release/
+
+      - name: Package Windows portable ZIP
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p dist-release stage/ossup/binaries
+          cp ui-gpui/target/release/ossup-gpui.exe stage/ossup/ossup-gpui.exe
+          cp binaries/ossutil.exe stage/ossup/binaries/ossutil.exe
+          cp -r public/spacedrive stage/ossup/spacedrive
+          VCPKG_BIN="$(cygpath -m "$VCPKG_INSTALLED_DIR/$VCPKG_TARGET_TRIPLET/bin")"
+          cp "$VCPKG_BIN"/*.dll stage/ossup/
+          7z a -tzip dist-release/ossup-windows-x86_64.zip ./stage/ossup >/dev/null
           ls -lh dist-release/
 
       - name: Upload build artifact
@@ -161,13 +269,9 @@ jobs:
           path: dist-release/*
           if-no-files-found: error
 
-  # 每次构建都发：
-  # - v* 标签 → 对应版本的正式 Release
-  # - 推 main / 手动触发 → 刷新 "latest" 预发布版
   release:
     needs: build
     runs-on: ubuntu-24.04
-    # 连推两次时别让两个 job 同时删建 latest
     concurrency:
       group: release-${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
       cancel-in-progress: false
@@ -181,8 +285,6 @@ jobs:
           pattern: ossup-*
           merge-multiple: true
 
-      # latest 每次整个重建：旧包（版本号变了文件名就变）不会残留，
-      # tag 也会指向这次的提交，而不是第一次创建时的那个
       - name: Drop previous latest
         if: env.IS_TAG != 'true'
         env:
@@ -199,12 +301,8 @@ jobs:
           target_commitish: ${{ github.sha }}
           prerelease: ${{ env.IS_TAG != 'true' }}
           body: |
-            OSS 上传助手
+            OSSUP — 纯 C11 核心 + GPUI 原生跨平台阿里云 OSS 客户端
 
-            - Windows：下载 `ossup-*_x64-setup.exe` 安装。
-            - macOS：下载 `ossup-*_universal.dmg`，把应用拖进「应用程序」。首次打开提示
-              "无法验证开发者" 时，到「系统设置 → 隐私与安全性」点「仍要打开」
-              （或终端跑 `xattr -dr com.apple.quarantine "/Applications/OSS 上传助手.app"`）。
-            - Linux：
-              - 下载即用：`ossup-*_amd64.AppImage`，`chmod +x` 后双击或直接运行。
-              - Fedora / RHEL：`sudo dnf install ./ossup-*.rpm`
+            - **Windows (x64)**：下载 `ossup-windows-x86_64.zip` 解压后运行 `ossup-gpui.exe`。
+            - **macOS (Apple Silicon)**：下载 `ossup-macos-arm64.dmg`，将 `OSSUP.app` 拖入「应用程序」。首次打开若提示无法验证开发者，执行 `xattr -dr com.apple.quarantine "/Applications/OSSUP.app"` 或在「系统设置 → 隐私与安全性」点击「仍要打开」。
+            - **Linux (x86_64)**：下载 `ossup-linux-x86_64.tar.gz` 解压后运行 `./ossup-gpui`（同时支持 Wayland 与 X11；视频/音频内嵌播放需系统安装 `libmpv`）。
