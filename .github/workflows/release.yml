@@ -78,6 +78,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/vcpkg-cache
           key: vcpkg-x64-windows-curl-openssl-zlib-v1
+          save-always: true
 
       - name: Install Windows dependencies (vcpkg)
         if: runner.os == 'Windows'
