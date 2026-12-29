@@ -17,28 +17,6 @@
   - **多格式快速预览**：代码 / JSON（大文件流式格式化与滚动续载）/ CSV 表格 / Markdown / 图片 / 远程 ZIP / 音视频，支持 `←`/`→` 快捷翻页与内容预取。
   - **完整文件操作**：右键菜单、目录收藏（Star 持久化）、临时链接有效期弹窗、原生文件/目录选择器与 Sync 传输队列。
 
-## 目录结构
-
-```text
-ossup/
-├── core/                         # 纯 C11 核心静态库 (libossup) + CLI + 5 套单元测试
-│   ├── CMakeLists.txt
-│   ├── include/ossup.h           # 公开 C API
-│   ├── src/                      # 配置、签名、HTTP、列目录、预览、远程 ZIP、直连隧道、流代理、播放、传输
-│   ├── src/internal/             # 缓冲区与跨平台抽象层 (pal_posix.c / pal_win32.c)
-│   ├── cli/main.c                # 命令行验证工具 (ossup_cli)
-│   ├── tests/                    # test_phase1 ~ test_phase5
-│   └── vendor/                   # cJSON, yxml
-├── ui-gpui/                      # GPUI 0.3.0 原生跨平台桌面外壳
-│   ├── Cargo.toml
-│   ├── build.rs                  # 自动调用 CMake 编译并静态链接 libossup
-│   ├── assets/                   # 应用图标 (icon.png / icon.ico)
-│   └── src/                      # 主程序、FFI 绑定、侧边栏、文件视图、预览弹窗、登录页、Sync 视图等
-├── public/spacedrive/            # Spacedrive (Apache-2.0) 文件类型图标资源
-├── binaries/                     # 可选放置本地 ossutil / ossutil.exe（不入库）
-└── .github/workflows/release.yml # Linux / macOS / Windows 三端自动构建与发布
-```
-
 ## 本地构建与测试
 
 ### 1. 准备依赖
