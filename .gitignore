@@ -1,8 +1,7 @@
-node_modules/
-dist/
-src-tauri/target/
-src-tauri/gen/
-src-tauri/binaries/ossutil
-src-tauri/binaries/ossutil.exe
+binaries/ossutil
+binaries/ossutil.exe
 .DS_Store
 *.log
+
+core/build/
+ui-gpui/target/
