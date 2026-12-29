@@ -245,6 +245,8 @@ pub(crate) struct OssupApp {
     pub(crate) current_bucket: String,
     pub(crate) current_prefix: String,
     pub(crate) items: Vec<OssItem>,
+    pub(crate) latest_modified: Option<String>,
+    pub(crate) list_gen: u64,
     pub(crate) selected_key: Option<String>,
 
     pub(crate) stars: Vec<StarEntry>,
@@ -329,6 +331,8 @@ impl OssupApp {
             current_bucket: String::new(),
             current_prefix: String::new(),
             items: Vec::new(),
+            latest_modified: None,
+            list_gen: 0,
             selected_key: None,
             stars: load_stars(),
             history: vec![(String::new(), String::new())],
@@ -396,6 +400,8 @@ impl OssupApp {
         self.bucket_verified_count = 0;
         self.bucket_probing = false;
         self.items.clear();
+        self.latest_modified = None;
+        self.list_gen = self.list_gen.wrapping_add(1);
         self.items_gen = self.items_gen.wrapping_add(1);
         self.current_bucket.clear();
         self.current_prefix.clear();
@@ -872,7 +878,7 @@ impl OssupApp {
 
     fn open_location(&mut self, bucket: String, prefix: String, cx: &mut Context<Self>) {
         self.sync_view = false;
-        self.thumb_queue.clear();
+        self.clear_all_thumbs(cx);
         self.current_bucket = bucket.clone();
         self.current_prefix = prefix;
         self.page_index = 0;
@@ -898,11 +904,6 @@ impl OssupApp {
             };
             if !ep.is_empty() {
                 self.endpoint = ep.clone();
-                if let Some(client) = &self.client {
-                    if let Ok(guard) = client.lock() {
-                        let _ = guard.set_endpoint(&ep);
-                    }
-                }
                 if let Some(sp) = &self.stream_proxy {
                     let _ = sp.set_endpoint(&ep);
                 }
@@ -912,16 +913,20 @@ impl OssupApp {
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.list_gen = self.list_gen.wrapping_add(1);
         if self.current_bucket.is_empty() {
             self.items.clear();
+            self.latest_modified = None;
             self.items_gen = self.items_gen.wrapping_add(1);
             cx.notify();
             return;
         }
         let Some(client) = self.client.clone() else { return };
 
+        let gen = self.list_gen;
         let bucket = self.current_bucket.clone();
         let prefix = self.current_prefix.clone();
+        let endpoint = self.endpoint.clone();
         let token = self.page_tokens.get(self.page_index).cloned().unwrap_or_default();
         let page_size = self.page_size;
         let page_idx = self.page_index;
@@ -934,14 +939,27 @@ impl OssupApp {
             let res = bg
                 .spawn(async move {
                     let guard = client.lock().map_err(|_| "内部状态繁忙，请重试".to_string())?;
+                    if !endpoint.is_empty() {
+                        let _ = guard.set_endpoint(&endpoint);
+                    }
                     guard.list_objects(&bucket, &prefix, &token, page_size)
                 })
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.list_gen != gen {
+                    return;
+                }
                 app.loading = false;
                 match res {
                     Ok(page) => {
+                        app.latest_modified = page
+                            .items
+                            .iter()
+                            .filter(|i| !i.modified.is_empty())
+                            .map(|i| i.modified.as_str())
+                            .max()
+                            .map(str::to_string);
                         app.items = page.items;
                         app.items_gen = app.items_gen.wrapping_add(1);
                         app.files_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -956,6 +974,7 @@ impl OssupApp {
                     }
                     Err(err) => {
                         app.items.clear();
+                        app.latest_modified = None;
                         app.items_gen = app.items_gen.wrapping_add(1);
                         app.status_msg = Some(format!("读取失败：{err}"));
                     }
@@ -1065,12 +1084,16 @@ impl OssupApp {
     }
 
     fn sign_presign_url(&self, bucket: &str, key: &str, expires_sec: u32) -> Result<String, String> {
-        let client = self
-            .client
-            .as_ref()
-            .ok_or_else(|| "客户端未初始化".to_string())?;
-        let guard = client.lock().map_err(|_| "内部状态繁忙，请重试".to_string())?;
-        guard.presign_url(bucket, key, expires_sec)
+        if self.access_key_id.is_empty() || self.access_key_secret.is_empty() {
+            return Err("客户端未初始化".to_string());
+        }
+        let ep = if self.endpoint.trim().is_empty() {
+            "oss-cn-hangzhou.aliyuncs.com"
+        } else {
+            self.endpoint.trim()
+        };
+        let client = OssClient::new(&self.access_key_id, &self.access_key_secret, ep)?;
+        client.presign_url(bucket, key, expires_sec)
     }
 
     pub(crate) fn open_presign_modal(&mut self, item: OssItem, cx: &mut Context<Self>) {
@@ -1162,24 +1185,6 @@ impl OssupApp {
             .iter()
             .chain(self.bucket_candidates.iter())
             .find(|b| b.name == self.current_bucket)
-    }
-
-    pub(crate) fn latest_item_modified(&self) -> Option<&str> {
-        self.items
-            .iter()
-            .filter(|i| !i.modified.is_empty())
-            .map(|i| i.modified.as_str())
-            .max()
-    }
-
-    pub(crate) fn current_oss_uri(&self) -> String {
-        if self.current_bucket.is_empty() {
-            return "oss://".into();
-        }
-        match self.selected_item() {
-            Some(i) => format!("oss://{}/{}", self.current_bucket, i.key),
-            None => format!("oss://{}/{}", self.current_bucket, self.current_prefix),
-        }
     }
 
     pub(crate) fn account_label(&self) -> String {

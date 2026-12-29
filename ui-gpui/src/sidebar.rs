@@ -306,10 +306,7 @@ impl OssupApp {
                                                                     .py(px(1.))
                                                                     .child(
                                                                         div()
-                                                                            .id(ElementId::Name(
-                                                                                format!("bkt-{i}")
-                                                                                    .into(),
-                                                                            ))
+                                                                            .id(("bkt", i))
                                                                             .w_full()
                                                                             .min_w_0()
                                                                             .h(px(30.))

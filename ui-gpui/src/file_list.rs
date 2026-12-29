@@ -4,15 +4,21 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Styled, div, prelude::*, px, uniform_list,
 };
 
 use crate::assets::{resolve_icon, ui_icons};
 use crate::ffi::OssItem;
 use crate::thumbs::render_item_thumb;
-use crate::ui::{format_iso_time, format_size, middle_truncate, ui_icon};
+use crate::ui::{format_iso_time, format_size, middle_truncate, render_thumb, ui_icon};
 use crate::{ActiveInput, ContextMenuState, OssupApp, SortBy, ViewMode, theme};
+
+fn cmp_ascii_ignore_case(a: &str, b: &str) -> Ordering {
+    a.bytes()
+        .map(|c| c.to_ascii_lowercase())
+        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+}
 
 impl OssupApp {
     pub(crate) fn sync_visible_cache(&mut self) {
@@ -43,16 +49,16 @@ impl OssupApp {
                 _ => {}
             }
             let ord = match sort_by {
-                SortBy::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+                SortBy::Name => cmp_ascii_ignore_case(&a.name, &b.name),
                 SortBy::Modified => a.modified.cmp(&b.modified),
                 SortBy::Kind => resolve_icon(&a.name, a.is_dir)
                     .category
                     .cmp(resolve_icon(&b.name, b.is_dir).category)
-                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())),
+                    .then_with(|| cmp_ascii_ignore_case(&a.name, &b.name)),
                 SortBy::Size => a
                     .size
                     .cmp(&b.size)
-                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())),
+                    .then_with(|| cmp_ascii_ignore_case(&a.name, &b.name)),
             };
             if asc { ord } else { ord.reverse() }
         });
@@ -287,10 +293,7 @@ impl OssupApp {
                     uniform_list(
                         "file-details-ulist",
                         item_count,
-                        cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                            for i in range.clone() {
-                                this.request_visible_thumb(&items[i], window, cx);
-                            }
+                        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                             let selected_key = this.selected_key.as_deref();
                             range
                                 .map(|i| {
@@ -300,10 +303,9 @@ impl OssupApp {
                                     let key_rc = item.key.clone();
                                     let is_dir = item.is_dir;
                                     let kind = resolve_icon(&item.name, is_dir).category;
-                                    let thumb = this.thumb_for_item(item);
                                     div().w_full().h(px(36.)).pb(px(2.)).child(
                                         div()
-                                            .id(ElementId::Name(format!("row-{i}").into()))
+                                            .id(("row", i))
                                             .w_full()
                                             .h(px(34.))
                                             .px(px(10.))
@@ -335,7 +337,7 @@ impl OssupApp {
                                                     );
                                                 }),
                                             )
-                                            .child(render_item_thumb(item, thumb, 20.))
+                                            .child(render_thumb(&item.name, is_dir, 20.))
                                             .child(
                                                 div()
                                                     .min_w_0()
@@ -393,14 +395,7 @@ impl OssupApp {
                 uniform_list(
                     "file-list-ulist",
                     row_count,
-                    cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                        for row_idx in range.clone() {
-                            let start = row_idx * cols;
-                            let end = (start + cols).min(items.len());
-                            for i in start..end {
-                                this.request_visible_thumb(&items[i], window, cx);
-                            }
-                        }
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         let selected_key = this.selected_key.as_deref();
                         range
                             .map(|row_idx| {
@@ -419,9 +414,8 @@ impl OssupApp {
                                         let key_click = item.key.clone();
                                         let key_rc = item.key.clone();
                                         let is_dir = item.is_dir;
-                                        let thumb = this.thumb_for_item(item);
                                         div()
-                                            .id(ElementId::Name(format!("lst-{i}").into()))
+                                            .id(("lst", i))
                                             .w(px(236.))
                                             .h(px(30.))
                                             .px(px(8.))
@@ -453,7 +447,7 @@ impl OssupApp {
                                                     );
                                                 }),
                                             )
-                                            .child(render_item_thumb(item, thumb, 18.))
+                                            .child(render_thumb(&item.name, is_dir, 18.))
                                             .child(
                                                 div()
                                                     .min_w_0()
@@ -481,6 +475,7 @@ impl OssupApp {
                 )
                 .track_scroll(&self.files_scroll)
                 .flex_1()
+                .min_h_0()
                 .size_full()
                 .p(px(14.))
                 .into_any_element()
@@ -526,7 +521,7 @@ impl OssupApp {
                                             format!("{kind} · {}", format_size(item.size))
                                         };
                                         div()
-                                            .id(ElementId::Name(format!("tile-{i}").into()))
+                                            .id(("tile", i))
                                             .w(px(232.))
                                             .h(px(62.))
                                             .px(px(10.))
@@ -600,6 +595,7 @@ impl OssupApp {
                 )
                 .track_scroll(&self.files_scroll)
                 .flex_1()
+                .min_h_0()
                 .size_full()
                 .p(px(16.))
                 .into_any_element()
@@ -645,7 +641,7 @@ impl OssupApp {
                                             format_size(item.size)
                                         };
                                         div()
-                                            .id(ElementId::Name(format!("card-{i}").into()))
+                                            .id(("card", i))
                                             .w(px(124.))
                                             .flex()
                                             .flex_col()
@@ -713,6 +709,7 @@ impl OssupApp {
                 )
                 .track_scroll(&self.files_scroll)
                 .flex_1()
+                .min_h_0()
                 .size_full()
                 .p(px(18.))
                 .into_any_element()

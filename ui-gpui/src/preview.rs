@@ -31,7 +31,6 @@ pub struct DisplayLine {
 pub struct PreparedText {
     pub content: String,
     pub formatted_lines: Arc<Vec<DisplayLine>>,
-    pub raw_lines: Option<Arc<Vec<DisplayLine>>>,
     pub csv_rows: Option<Arc<Vec<Vec<String>>>>,
     pub pretty_json: bool,
     pub max_cols: usize,
@@ -54,23 +53,10 @@ impl PreparedText {
         Self {
             content,
             formatted_lines,
-            raw_lines: None,
             csv_rows,
             pretty_json,
             max_cols,
         }
-    }
-
-    pub fn lines_for_mode(&mut self, raw_mode: bool) -> Arc<Vec<DisplayLine>> {
-        if raw_mode && self.pretty_json {
-            if let Some(raw) = &self.raw_lines {
-                return raw.clone();
-            }
-            let raw = prepare_code_lines(&self.content, false, self.max_cols);
-            self.raw_lines = Some(raw.clone());
-            return raw;
-        }
-        self.formatted_lines.clone()
     }
 
     /// Incrementally append a newly fetched Range chunk in O(chunk) for non-reformatted
@@ -88,7 +74,6 @@ impl PreparedText {
 
         let prev_ends_nl = self.content.ends_with('\n');
         self.content.push_str(chunk);
-        self.raw_lines = None;
 
         let mut lines = (*self.formatted_lines).clone();
         if prev_ends_nl && lines.last().is_some_and(|l| l.text.as_ref() == " ") {
@@ -222,20 +207,7 @@ fn should_pretty_json(text: &str) -> bool {
     if !matches!(first_non_ws, Some(b'{') | Some(b'[')) {
         return false;
     }
-    let mut nl = 0usize;
-    let mut cur_line = 0usize;
-    let mut max_line = 0usize;
-    for &b in sample {
-        if b == b'\n' {
-            nl += 1;
-            max_line = max_line.max(cur_line);
-            cur_line = 0;
-        } else {
-            cur_line += 1;
-        }
-    }
-    max_line = max_line.max(cur_line);
-    nl < 6 || max_line > 160
+    sample.iter().filter(|&&b| b == b'\n').count() < 6
 }
 
 /// Fast single-pass O(N) JSON pretty-printer.

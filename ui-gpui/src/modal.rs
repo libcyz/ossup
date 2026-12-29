@@ -573,12 +573,8 @@ impl OssupApp {
         };
         let p = self.preview.as_mut()?;
         let badge = preview::render_kind_badge(p.kind);
-        let is_pretty_json = matches!(
-            &p.body,
-            PreviewBody::Text { prepared, .. } if prepared.pretty_json
-        );
         let can_toggle_raw = matches!(p.body, PreviewBody::Text { .. })
-            && (matches!(p.kind, PreviewKind::Csv | PreviewKind::Markdown) || is_pretty_json);
+            && matches!(p.kind, PreviewKind::Csv | PreviewKind::Markdown);
 
         let subtitle = match &p.body {
             PreviewBody::Image { info: Some(info), byte_len, .. }
@@ -676,7 +672,7 @@ impl OssupApp {
                     } else {
                         preview::render_code_view(
                             "main",
-                            prepared.lines_for_mode(true),
+                            prepared.formatted_lines.clone(),
                             &scroll,
                             near_end_cb,
                         )
@@ -686,7 +682,7 @@ impl OssupApp {
                 } else {
                     preview::render_code_view(
                         "main",
-                        prepared.lines_for_mode(raw_mode),
+                        prepared.formatted_lines.clone(),
                         &scroll,
                         near_end_cb,
                     )
@@ -854,7 +850,7 @@ impl OssupApp {
                                 ),
                                 None => preview::render_code_view(
                                     "zip",
-                                    prepared.lines_for_mode(false),
+                                    prepared.formatted_lines.clone(),
                                     &zip_member_scroll,
                                     None,
                                 ),
@@ -864,7 +860,7 @@ impl OssupApp {
                             }
                             _ => preview::render_code_view(
                                 "zip",
-                                prepared.lines_for_mode(false),
+                                prepared.formatted_lines.clone(),
                                 &zip_member_scroll,
                                 None,
                             ),
@@ -1314,8 +1310,6 @@ impl OssupApp {
                                                     let label = if raw_mode {
                                                         if kind == PreviewKind::Csv {
                                                             "表格视图"
-                                                        } else if is_pretty_json {
-                                                            "格式化视图"
                                                         } else {
                                                             "渲染视图"
                                                         }
@@ -1340,6 +1334,10 @@ impl OssupApp {
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 if let Some(pv) = &mut this.preview {
                                                                     pv.raw_mode = !pv.raw_mode;
+                                                                    pv.scroll.scroll_to_item(
+                                                                        0,
+                                                                        ScrollStrategy::Top,
+                                                                    );
                                                                 }
                                                                 cx.notify();
                                                             }))

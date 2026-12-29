@@ -1,22 +1,26 @@
 //! Lazy viewport-driven image & video thumbnail loader with bounded cache.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Image as GpuiImage, ImageFormat, IntoElement, ObjectFit, ParentElement,
-    Styled, Window, div, img, prelude::*, px,
+    AnyElement, Context, Image as GpuiImage, ImageFormat, ImageSource, IntoElement, ObjectFit,
+    ParentElement, Styled, Window, div, img, prelude::*, px,
 };
 
+use crate::assets::resolve_icon;
 use crate::ffi::{self, MediaPlayer, OssClient, OssItem, PreviewKind};
 use crate::preview;
 use crate::ui::render_thumb;
 use crate::{OssupApp, theme};
 
-const THUMB_CACHE_CAP: usize = 256;
-const THUMB_MAX_WORKERS: usize = 4;
-const DIRECT_IMAGE_MAX: u64 = 256 * 1024;
-const FALLBACK_IMAGE_MAX: u64 = 4 * 1024 * 1024;
+const THUMB_CACHE_CAP: usize = 160;
+const THUMB_QUEUE_CAP: usize = 32;
+const THUMB_MAX_WORKERS: usize = 3;
+const FALLBACK_IMAGE_MAX: u64 = 512 * 1024;
+
+static MPV_THUMB_BUSY: AtomicBool = AtomicBool::new(false);
 
 pub(crate) enum ThumbState {
     Pending,
@@ -28,9 +32,9 @@ pub(crate) fn thumb_kind(item: &OssItem) -> Option<PreviewKind> {
     if item.is_dir {
         return None;
     }
-    match ffi::classify_name(&item.name) {
-        PreviewKind::Image => Some(PreviewKind::Image),
-        PreviewKind::Video => Some(PreviewKind::Video),
+    match resolve_icon(&item.name, false).category {
+        "image" => Some(PreviewKind::Image),
+        "video" => Some(PreviewKind::Video),
         _ => None,
     }
 }
@@ -44,7 +48,7 @@ pub(crate) fn render_item_thumb(
     let Some(image) = thumb else {
         return render_thumb(&item.name, item.is_dir, size_px).into_any_element();
     };
-    let is_video = ffi::classify_name(&item.name) == PreviewKind::Video;
+    let is_video = resolve_icon(&item.name, false).category == "video";
     let radius = (size_px * 0.12).clamp(4.0, 10.0);
 
     div()
@@ -133,11 +137,22 @@ fn grab_video_frame_mpv(stream_url: &str) -> Option<Arc<GpuiImage>> {
     if stream_url.is_empty() || !ffi::media_available() {
         return None;
     }
+    if MPV_THUMB_BUSY.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            MPV_THUMB_BUSY.store(false, Ordering::Release);
+        }
+    }
+    let _guard = Guard;
+
     let mp = MediaPlayer::new(false).ok()?;
     mp.set_volume(0.0);
     mp.open(stream_url).ok()?;
 
-    for _ in 0..50 {
+    for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(50));
         let st = mp.poll();
         if st.frame_ready && st.video_w > 0 && st.video_h > 0 {
@@ -172,6 +187,23 @@ impl OssupApp {
         }
     }
 
+    pub(crate) fn clear_pending_thumbs(&mut self) {
+        while let Some((cache_key, _, _, _)) = self.thumb_queue.pop_front() {
+            if matches!(self.thumbs.get(&cache_key), Some(ThumbState::Pending)) {
+                self.thumbs.remove(&cache_key);
+            }
+        }
+    }
+
+    pub(crate) fn clear_all_thumbs(&mut self, cx: &mut Context<Self>) {
+        self.thumb_queue.clear();
+        for (_, state) in self.thumbs.drain() {
+            if let ThumbState::Ready(img) = state {
+                ImageSource::Image(img).remove_asset(cx);
+            }
+        }
+    }
+
     pub(crate) fn request_visible_thumb(
         &mut self,
         item: &OssItem,
@@ -189,7 +221,24 @@ impl OssupApp {
             return;
         }
         if self.thumbs.len() >= THUMB_CACHE_CAP {
-            self.thumbs.retain(|_, v| matches!(v, ThumbState::Pending));
+            let mut drop_keys = Vec::new();
+            for (k, v) in &self.thumbs {
+                if !matches!(v, ThumbState::Pending) {
+                    drop_keys.push(k.clone());
+                }
+            }
+            for k in drop_keys {
+                if let Some(ThumbState::Ready(img)) = self.thumbs.remove(&k) {
+                    ImageSource::Image(img).remove_asset(cx);
+                }
+            }
+        }
+        if self.thumb_queue.len() >= THUMB_QUEUE_CAP {
+            if let Some((old_key, _, _, _)) = self.thumb_queue.pop_front() {
+                if matches!(self.thumbs.get(&old_key), Some(ThumbState::Pending)) {
+                    self.thumbs.remove(&old_key);
+                }
+            }
         }
         self.thumbs.insert(cache_key.clone(), ThumbState::Pending);
         self.thumb_queue.push_back((
@@ -209,7 +258,7 @@ impl OssupApp {
 
     pub(crate) fn pump_thumb_workers(&mut self, cx: &mut Context<Self>) {
         while self.thumb_workers < THUMB_MAX_WORKERS {
-            let Some((cache_key, bucket, item, kind)) = self.thumb_queue.pop_front() else {
+            let Some((cache_key, bucket, item, kind)) = self.thumb_queue.pop_back() else {
                 break;
             };
             let gen = self.session_gen;
@@ -236,17 +285,12 @@ impl OssupApp {
                 let loaded = bg
                     .spawn(async move {
                         let client = OssClient::new(&ak, &sk, &ep).ok()?;
+                        client.set_timeout(3, 8);
                         if let Some(ref p) = proxy_url {
                             let _ = client.set_proxy(p);
                         }
                         match kind {
                             PreviewKind::Image => {
-                                if item.size > 0 && item.size <= DIRECT_IMAGE_MAX {
-                                    let fetched = client
-                                        .fetch_bytes(&bucket, &item.key, 0, DIRECT_IMAGE_MAX as usize)
-                                        .ok()?;
-                                    return decode_image_bytes(&item.name, fetched.data);
-                                }
                                 if let Ok(bytes) = client.fetch_processed(
                                     &bucket,
                                     &item.key,

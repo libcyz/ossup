@@ -453,6 +453,7 @@ impl OssupApp {
 
         let mut panel = div()
             .id("top-menu-overlay")
+            .occlude()
             .absolute()
             .top(px(52.))
             .right(px(right_off))
@@ -478,9 +479,12 @@ impl OssupApp {
                     };
                     menu_row(ElementId::Name(format!("vm-{i}").into()), active, label).on_click(
                         cx.listener(move |this, _, _, cx| {
-                            this.view_mode = m;
+                            if this.view_mode != m {
+                                this.clear_pending_thumbs();
+                                this.view_mode = m;
+                                this.files_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            }
                             this.open_menu = None;
-                            this.files_scroll.scroll_to_item(0, ScrollStrategy::Top);
                             cx.notify();
                         }),
                     )

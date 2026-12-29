@@ -22,13 +22,21 @@ impl OssupApp {
             .unwrap_or_else(|| self.current_bucket.clone());
         let is_dir = sel.as_ref().map(|i| i.is_dir).unwrap_or(true);
         let icon_meta = resolve_icon(&title, is_dir);
-        let oss_uri = self.current_oss_uri();
+        let oss_uri = if self.current_bucket.is_empty() {
+            "oss://".into()
+        } else {
+            match &sel {
+                Some(i) => format!("oss://{}/{}", self.current_bucket, i.key),
+                None => format!("oss://{}/{}", self.current_bucket, self.current_prefix),
+            }
+        };
         let bucket_created = bucket_info
             .as_ref()
             .map(|b| format_iso_time(&b.creation_date))
             .unwrap_or_else(|| "—".into());
         let latest_mod = self
-            .latest_item_modified()
+            .latest_modified
+            .as_deref()
             .map(format_iso_time)
             .filter(|s| s != "—");
 

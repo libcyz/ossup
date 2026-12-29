@@ -292,50 +292,48 @@ pub fn resolve_icon(name: &str, is_dir: bool) -> ResolvedIcon {
         };
     }
 
-    let low = name.to_ascii_lowercase();
-    match low.as_str() {
-        "cmakelists.txt" => {
-            return ResolvedIcon {
-                base: "kinds/Document.webp",
-                badge: Some("ext/cmake.svg"),
-                category: "code",
-            };
-        }
-        "cargo.toml" => {
-            return ResolvedIcon {
-                base: "kinds/Document.webp",
-                badge: Some("ext/cargo.svg"),
-                category: "code",
-            };
-        }
-        "readme.md" => {
-            return ResolvedIcon {
-                base: "kinds/Document.webp",
-                badge: Some("ext/readme.svg"),
-                category: "code",
-            };
-        }
-        "dockerfile" => {
-            return ResolvedIcon {
-                base: "kinds/Document.webp",
-                badge: Some("ext/docker.svg"),
-                category: "code",
-            };
-        }
-        "makefile" => {
-            return ResolvedIcon {
-                base: "kinds/Document.webp",
-                badge: Some("ext/makefile.svg"),
-                category: "code",
-            };
-        }
-        _ => {}
+    if name.eq_ignore_ascii_case("cmakelists.txt") {
+        return ResolvedIcon {
+            base: "kinds/Document.webp",
+            badge: Some("ext/cmake.svg"),
+            category: "code",
+        };
+    } else if name.eq_ignore_ascii_case("cargo.toml") {
+        return ResolvedIcon {
+            base: "kinds/Document.webp",
+            badge: Some("ext/cargo.svg"),
+            category: "code",
+        };
+    } else if name.eq_ignore_ascii_case("readme.md") {
+        return ResolvedIcon {
+            base: "kinds/Document.webp",
+            badge: Some("ext/readme.svg"),
+            category: "code",
+        };
+    } else if name.eq_ignore_ascii_case("dockerfile") {
+        return ResolvedIcon {
+            base: "kinds/Document.webp",
+            badge: Some("ext/docker.svg"),
+            category: "code",
+        };
+    } else if name.eq_ignore_ascii_case("makefile") {
+        return ResolvedIcon {
+            base: "kinds/Document.webp",
+            badge: Some("ext/makefile.svg"),
+            category: "code",
+        };
     }
 
-    let ext = low
-        .rsplit_once('.')
-        .map(|(_, e)| e)
-        .unwrap_or("");
+    let mut ext_buf = [0u8; 16];
+    let ext = match name.rsplit_once('.') {
+        Some((_, raw)) if !raw.is_empty() && raw.len() <= ext_buf.len() => {
+            for (dst, &b) in ext_buf.iter_mut().zip(raw.as_bytes()) {
+                *dst = b.to_ascii_lowercase();
+            }
+            std::str::from_utf8(&ext_buf[..raw.len()]).unwrap_or("")
+        }
+        _ => "",
+    };
 
     match ext {
         "pdf" => ResolvedIcon { base: "kinds/Document_pdf.webp", badge: None, category: "document" },
