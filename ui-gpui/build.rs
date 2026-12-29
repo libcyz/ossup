@@ -188,9 +188,14 @@ fn main() {
         } else {
             "libcurl"
         };
+        let zlib_lib = if lib_dirs.iter().any(|d| d.join("libz.lib").is_file()) {
+            "libz"
+        } else {
+            "zlib"
+        };
         println!("cargo:rustc-link-lib={curl_lib}");
         println!("cargo:rustc-link-lib=libcrypto");
-        println!("cargo:rustc-link-lib=zlib");
+        println!("cargo:rustc-link-lib={zlib_lib}");
         for sys in ["ws2_32", "crypt32", "advapi32", "bcrypt", "user32", "normaliz", "wldap32"] {
             println!("cargo:rustc-link-lib={sys}");
         }

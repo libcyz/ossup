@@ -576,17 +576,22 @@ int ossup_pal_temp_dir(char *out, size_t cap)
 	return OSSUP_OK;
 }
 
+static int append_ch(struct ossup_buf *cmd, char c)
+{
+	return ossup_buf_append(cmd, &c, 1);
+}
+
 static int append_win_arg(struct ossup_buf *cmd, const char *arg)
 {
 	const char *p;
 	int ret;
 
 	if (cmd->len > 0) {
-		ret = ossup_buf_append_ch(cmd, ' ');
+		ret = append_ch(cmd, ' ');
 		if (ret < 0)
 			return ret;
 	}
-	ret = ossup_buf_append_ch(cmd, '"');
+	ret = append_ch(cmd, '"');
 	if (ret < 0)
 		return ret;
 	for (p = arg; *p; p++) {
@@ -595,12 +600,12 @@ static int append_win_arg(struct ossup_buf *cmd, const char *arg)
 			if (ret < 0)
 				return ret;
 		} else {
-			ret = ossup_buf_append_ch(cmd, *p);
+			ret = append_ch(cmd, *p);
 			if (ret < 0)
 				return ret;
 		}
 	}
-	return ossup_buf_append_ch(cmd, '"');
+	return append_ch(cmd, '"');
 }
 
 int ossup_pal_proc_spawn(const char *const *argv, struct ossup_proc **out)
