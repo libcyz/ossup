@@ -11,7 +11,7 @@ x11 = ["gpui/x11", "gpui_platform/x11"]
 
 [dependencies]
 anyhow = "1"
-gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "windows-manifest"] }
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 image = { version = "0.25", default-features = false }
 smallvec = "1"

@@ -200,10 +200,6 @@ fn main() {
             "cargo:rerun-if-changed={}",
             assets_dir.join("icon.ico").display()
         );
-        println!(
-            "cargo:rerun-if-changed={}",
-            assets_dir.join("ossup.manifest.xml").display()
-        );
         embed_resource::compile(&rc_file, embed_resource::ParamsIncludeDirs([&assets_dir]))
             .manifest_required()
             .unwrap();
