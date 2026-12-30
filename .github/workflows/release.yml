@@ -2,9 +2,7 @@ name: Build & Release
 
 on:
   push:
-    # 推 main → 刷新 latest 预发布版；推 v* tag → 发正式 Release
-    branches:
-      - main
+    # 仅在推送 v* 标签时触发三端构建并发布正式 Release（普通 push 不触发）
     tags:
       - "v*"
   workflow_dispatch:
@@ -330,12 +328,11 @@ jobs:
 
   release:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     concurrency:
-      group: release-${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+      group: release-${{ github.ref_name }}
       cancel-in-progress: false
-    env:
-      IS_TAG: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -344,24 +341,19 @@ jobs:
           pattern: ossup-*
           merge-multiple: true
 
-      - name: Drop previous latest
-        if: env.IS_TAG != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release delete latest --cleanup-tag --yes -R "$GITHUB_REPOSITORY" || true
-
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist-release/*
           fail_on_unmatched_files: true
-          tag_name: ${{ env.IS_TAG == 'true' && github.ref_name || 'latest' }}
-          name: ${{ env.IS_TAG == 'true' && github.ref_name || '最新构建 (latest)' }}
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
           target_commitish: ${{ github.sha }}
-          prerelease: ${{ env.IS_TAG != 'true' }}
+          prerelease: false
+          generate_release_notes: true
           body: |
             OSSUP — 纯 C11 核心 + GPUI 原生跨平台阿里云 OSS 客户端
 
-            - **Windows (x64)**：下载 `ossup-windows-x86_64.zip` 解压后运行 `ossup-gpui.exe`（已内置 `libmpv` 与 `ossutil`，开箱即用）。
+            - **Windows (x64)**：下载 `ossup-windows-x86_64.zip` 解压后运行 `ossup-gpui.exe`（已内置 `libmpv`、`ossutil` 与 VC++ 运行库，开箱即用）。
             - **macOS (Apple Silicon)**：下载 `ossup-macos-arm64.dmg`，将 `OSSUP.app` 拖入「应用程序」（已内置 `libmpv` 与 `ossutil`）。首次打开若提示无法验证开发者，执行 `xattr -dr com.apple.quarantine "/Applications/OSSUP.app"` 或在「系统设置 → 隐私与安全性」点击「仍要打开」。
             - **Linux (x86_64)**：下载 `ossup-linux-x86_64.tar.gz` 解压后运行 `./ossup-gpui`（同时支持 Wayland 与 X11；内嵌音视频播放需系统安装 `libmpv`）。
