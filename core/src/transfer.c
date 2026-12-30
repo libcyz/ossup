@@ -626,3 +626,144 @@ void ossup_transfer_destroy(struct ossup_transfer *x)
 	ossup_pal_mutex_destroy(&x->mtx);
 	free(x);
 }
+
+static void record_op_line(const char *line, char *err_line, size_t err_cap,
+			   char *last_line, size_t last_cap)
+{
+	while (*line == ' ' || *line == '\t')
+		line++;
+	if (!line[0])
+		return;
+	if (find_ci(line, "error") || find_ci(line, "failed") ||
+	    find_ci(line, "denied") || find_ci(line, "exist"))
+		ossup_strlcpy(err_line, line, err_cap);
+	if (!find_ci(line, "elapsed"))
+		ossup_strlcpy(last_line, line, last_cap);
+}
+
+/* Execute a short-lived ossutil subcommand (mkdir / rm) with an ephemeral 0600 cred file. */
+static int run_ossutil_op(const struct ossup_cfg *cfg,
+			  const char *ossutil_path, const char *proxy_url,
+			  const char *op, const char *oss_uri, bool force,
+			  bool recursive, char *err_buf, size_t err_cap)
+{
+	const char *argv[16];
+	char cred_path[512], region[64], buf[512], line[256];
+	char err_line[256] = { 0 }, last_line[256] = { 0 };
+	struct ossup_proc *proc = NULL;
+	const char *bin;
+	size_t ac = 0, got = 0, llen = 0, i;
+	int ret, code = -1;
+
+	if (err_buf && err_cap > 0)
+		err_buf[0] = '\0';
+	if (!cfg || !op || !oss_uri)
+		return -OSSUP_EINVAL;
+
+	ret = write_temp_cred(cfg, cred_path, sizeof(cred_path));
+	if (ret < 0)
+		return ret;
+
+	bin = (ossutil_path && ossutil_path[0])
+		? ossutil_path
+#ifdef _WIN32
+		: "ossutil.exe";
+#else
+		: "ossutil";
+#endif
+
+	argv[ac++] = bin;
+	argv[ac++] = op;
+	argv[ac++] = oss_uri;
+	if (force)
+		argv[ac++] = "-f";
+	if (recursive)
+		argv[ac++] = "-r";
+	argv[ac++] = "-c";
+	argv[ac++] = cred_path;
+	if (ossup_region_from_endpoint(cfg->endpoint, region,
+				       sizeof(region)) == OSSUP_OK) {
+		argv[ac++] = "--region";
+		argv[ac++] = region;
+	} else {
+		argv[ac++] = "--sign-version";
+		argv[ac++] = "v1";
+	}
+	if (proxy_url && proxy_url[0]) {
+		argv[ac++] = "--proxy";
+		argv[ac++] = proxy_url;
+	}
+	argv[ac] = NULL;
+
+	ret = ossup_pal_proc_spawn(argv, &proc);
+	if (ret < 0) {
+		(void)ossup_pal_remove_file(cred_path);
+		return ret;
+	}
+
+	while (ossup_pal_proc_read(proc, buf, sizeof(buf), &got) == OSSUP_OK &&
+	       got > 0) {
+		for (i = 0; i < got; i++) {
+			if (buf[i] == '\r' || buf[i] == '\n') {
+				line[llen] = '\0';
+				record_op_line(line, err_line, sizeof(err_line),
+					       last_line, sizeof(last_line));
+				llen = 0;
+			} else if (llen + 1 < sizeof(line)) {
+				line[llen++] = buf[i];
+			}
+		}
+	}
+	if (llen > 0) {
+		line[llen] = '\0';
+		record_op_line(line, err_line, sizeof(err_line),
+			       last_line, sizeof(last_line));
+	}
+
+	(void)ossup_pal_proc_wait(proc, &code);
+	ossup_pal_proc_free(proc);
+	(void)ossup_pal_remove_file(cred_path);
+
+	if (code != 0) {
+		if (err_buf && err_cap > 0) {
+			const char *msg = err_line[0] ? err_line : last_line;
+			if (msg[0])
+				ossup_strlcpy(err_buf, msg, err_cap);
+		}
+		return -OSSUP_EIO;
+	}
+	return OSSUP_OK;
+}
+
+int ossup_ossutil_mkdir(const struct ossup_cfg *cfg, const char *ossutil_path,
+			const char *proxy_url, const char *oss_uri,
+			char *err_buf, size_t err_cap)
+{
+	char bucket[128], key[1024];
+
+	if (!parse_oss_uri(oss_uri, bucket, sizeof(bucket), key, sizeof(key)) ||
+	    key[0] == '/')
+		return -OSSUP_EINVAL;
+	return run_ossutil_op(cfg, ossutil_path, proxy_url, "mkdir", oss_uri,
+			      false, false, err_buf, err_cap);
+}
+
+int ossup_ossutil_rm(const struct ossup_cfg *cfg, const char *ossutil_path,
+		     const char *proxy_url, const char *oss_uri,
+		     bool recursive, char *err_buf, size_t err_cap)
+{
+	char bucket[128], key[1024];
+	size_t klen;
+
+	if (!parse_oss_uri(oss_uri, bucket, sizeof(bucket), key, sizeof(key)) ||
+	    key[0] == '/')
+		return -OSSUP_EINVAL;
+	klen = strlen(key);
+	/* Recursive removal requires a trailing '/' so sibling prefixes are never matched. */
+	if (recursive && (klen < 2 || key[klen - 1] != '/'))
+		return -OSSUP_EINVAL;
+	if (!recursive && key[klen - 1] == '/')
+		return -OSSUP_EINVAL;
+	return run_ossutil_op(cfg, ossutil_path, proxy_url, "rm", oss_uri,
+			      true, recursive, err_buf, err_cap);
+}

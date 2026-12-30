@@ -22,9 +22,9 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollStrategy, Styled, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, size,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, Point, Render, ScrollStrategy, Styled, TitlebarOptions, UniformListScrollHandle,
+    Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use gpui_platform::application;
 
@@ -191,9 +191,29 @@ pub(crate) struct TransferEntry {
     pub(crate) status: TransferStatus,
 }
 
+pub(crate) enum ContextMenuTarget {
+    Blank,
+    Item(OssItem),
+}
+
 pub(crate) struct ContextMenuState {
     pub(crate) pos: Point<Pixels>,
+    pub(crate) target: ContextMenuTarget,
+}
+
+pub(crate) struct NewFolderModalState {
+    pub(crate) name: String,
+    pub(crate) cursor: usize,
+    pub(crate) selected_all: bool,
+    pub(crate) submitting: bool,
+    pub(crate) error: Option<String>,
+}
+
+pub(crate) struct DeleteConfirmModalState {
+    pub(crate) bucket: String,
     pub(crate) item: OssItem,
+    pub(crate) submitting: bool,
+    pub(crate) error: Option<String>,
 }
 
 pub(crate) struct PresignModalState {
@@ -286,6 +306,8 @@ pub(crate) struct OssupApp {
     pub(crate) search_query: String,
     pub(crate) preview: Option<PreviewState>,
     pub(crate) presign_modal: Option<PresignModalState>,
+    pub(crate) new_folder_modal: Option<NewFolderModalState>,
+    pub(crate) delete_confirm_modal: Option<DeleteConfirmModalState>,
 
     pub(crate) items_gen: u64,
     pub(crate) visible_sig: (u64, String, CategoryFilter, SortBy, bool),
@@ -365,6 +387,8 @@ impl OssupApp {
             search_query: String::new(),
             preview: None,
             presign_modal: None,
+            new_folder_modal: None,
+            delete_confirm_modal: None,
             items_gen: 0,
             visible_sig: (u64::MAX, String::new(), CategoryFilter::All, SortBy::Name, true),
             visible_cache: Arc::new(Vec::new()),
@@ -384,9 +408,11 @@ impl OssupApp {
             Ok(cfg) => {
                 app.accounts = cfg.accounts;
                 app.login_open = true;
+                app.start_login_blink(cx);
             }
             Err(_) => {
                 app.login_open = true;
+                app.start_login_blink(cx);
             }
         }
         app
@@ -409,6 +435,8 @@ impl OssupApp {
         self.selected_key = None;
         self.preview = None;
         self.presign_modal = None;
+        self.new_folder_modal = None;
+        self.delete_confirm_modal = None;
         self.preview_cache.clear();
         self.prefetch_inflight = None;
         self.thumbs.clear();
@@ -486,6 +514,17 @@ impl OssupApp {
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.login_open {
             self.handle_login_key_down(ev, cx);
+            return;
+        }
+        if self.new_folder_modal.is_some() {
+            self.handle_new_folder_key_down(ev, cx);
+            return;
+        }
+        if let Some(dm) = &self.delete_confirm_modal {
+            if ev.keystroke.key == "escape" && !dm.submitting {
+                self.delete_confirm_modal = None;
+                cx.notify();
+            }
             return;
         }
         let ks = &ev.keystroke;
@@ -1225,6 +1264,8 @@ impl Render for OssupApp {
         self.sync_visible_cache();
         let preview_modal = self.render_preview_modal(cx);
         let presign_modal = self.render_presign_modal(cx);
+        let new_folder_modal = self.render_new_folder_modal(cx);
+        let delete_confirm_modal = self.render_delete_confirm_modal(cx);
         let open_menu = self.open_menu;
         let win_w: f32 = window.viewport_size().width.into();
         let win_h: f32 = window.viewport_size().height.into();
@@ -1287,7 +1328,21 @@ impl Render for OssupApp {
                     .when(self.sync_view, |el| el.child(self.render_sync_view(cx)))
                     .when(!self.sync_view, |el| {
                         el.child(self.render_topbar(workspace_w, cx))
-                            .child(self.render_files(workspace_w, cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                            this.open_blank_context_menu(ev.position, cx);
+                                        }),
+                                    )
+                                    .child(self.render_files(workspace_w, cx)),
+                            )
                             .child(self.render_pager(workspace_w, cx))
                             .when_some(open_menu, |d, menu| {
                                 d.child(self.render_top_menu_overlay(menu, workspace_w, cx))
@@ -1298,6 +1353,8 @@ impl Render for OssupApp {
             .when_some(context_menu, |el, menu| el.child(menu))
             .when_some(preview_modal, |el, modal| el.child(modal))
             .when_some(presign_modal, |el, modal| el.child(modal))
+            .when_some(new_folder_modal, |el, modal| el.child(modal))
+            .when_some(delete_confirm_modal, |el, modal| el.child(modal))
             .into_any_element()
     }
 }
@@ -1422,6 +1479,12 @@ fn main() {
     application()
         .with_assets(SpacedriveAssets::discover())
         .run(|cx: &mut App| {
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
             let bounds = Bounds::centered(None, size(px(1360.), px(840.)), cx);
             cx.open_window(
                 WindowOptions {
@@ -1436,7 +1499,13 @@ fn main() {
                     focus: true,
                     ..Default::default()
                 },
-                |_, cx| cx.new(OssupApp::new),
+                |window, cx| {
+                    cx.new(|cx| {
+                        let app = OssupApp::new(cx);
+                        window.focus(&app.focus_handle, cx);
+                        app
+                    })
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);

@@ -2,12 +2,11 @@
 
 use gpui::{
     Context, ElementId, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, WindowControlArea, div, img, prelude::*, px,
-    uniform_list,
+    SharedString, StatefulInteractiveElement, Styled, div, img, prelude::*, px, uniform_list,
 };
 
 use crate::assets::{ICON_BUCKET, ICON_FOLDER, ui_icons};
-use crate::ui::ui_icon;
+use crate::ui::{ui_icon, window_titlebar_controls};
 use crate::{OssupApp, SIDEBAR_MAX_W, SIDEBAR_MIN_W, theme};
 
 impl OssupApp {
@@ -67,42 +66,12 @@ impl OssupApp {
             .px(px(10.))
             .pb(px(4.))
             .bg(theme::bg_shell())
-            // Window traffic lights
+            // Window traffic lights + separate drag spacer
             .child(
                 div()
                     .h(px(34.))
-                    .window_control_area(WindowControlArea::Drag)
-                    .flex()
-                    .items_center()
-                    .px(px(4.))
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("win-close")
-                            .size(px(12.))
-                            .rounded_full()
-                            .bg(theme::dot_close())
-                            .cursor_pointer()
-                            .on_click(|_, window, _| window.remove_window()),
-                    )
-                    .child(
-                        div()
-                            .id("win-min")
-                            .size(px(12.))
-                            .rounded_full()
-                            .bg(theme::dot_min())
-                            .cursor_pointer()
-                            .on_click(|_, window, _| window.minimize_window()),
-                    )
-                    .child(
-                        div()
-                            .id("win-max")
-                            .size(px(12.))
-                            .rounded_full()
-                            .bg(theme::dot_max())
-                            .cursor_pointer()
-                            .on_click(|_, window, _| window.zoom_window()),
-                    ),
+                    .px(px(2.))
+                    .child(window_titlebar_controls("win")),
             )
             // Account switcher pill
             .child(

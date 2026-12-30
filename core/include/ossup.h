@@ -299,6 +299,16 @@ int ossup_transfer_poll(struct ossup_transfer *x,
 int ossup_transfer_cancel(struct ossup_transfer *x);
 void ossup_transfer_destroy(struct ossup_transfer *x);
 
+/* Synchronous ossutil object management (mkdir / rm) */
+int ossup_ossutil_mkdir(const struct ossup_cfg *cfg,
+			const char *ossutil_path,
+			const char *proxy_url, const char *oss_uri,
+			char *err_buf, size_t err_cap);
+int ossup_ossutil_rm(const struct ossup_cfg *cfg,
+		     const char *ossutil_path,
+		     const char *proxy_url, const char *oss_uri,
+		     bool recursive, char *err_buf, size_t err_cap);
+
 #ifdef __cplusplus
 }
 #endif

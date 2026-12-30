@@ -17,7 +17,7 @@ use crate::{OssupApp, TransferEntry, theme};
 const CURL_UPLOAD_MAX_BYTES: u64 = 100 * 1024 * 1024;
 
 impl OssupApp {
-    fn resolve_ossutil_bin(&self) -> String {
+    pub(crate) fn resolve_ossutil_bin(&self) -> String {
         let bin_name = if cfg!(windows) { "ossutil.exe" } else { "ossutil" };
         if !self.ossutil_path.trim().is_empty()
             && std::path::Path::new(self.ossutil_path.trim()).is_file()

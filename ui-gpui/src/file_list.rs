@@ -12,7 +12,9 @@ use crate::assets::{resolve_icon, ui_icons};
 use crate::ffi::OssItem;
 use crate::thumbs::render_item_thumb;
 use crate::ui::{format_iso_time, format_size, middle_truncate, render_thumb, ui_icon};
-use crate::{ActiveInput, ContextMenuState, OssupApp, SortBy, ViewMode, theme};
+use crate::{
+    ActiveInput, ContextMenuState, ContextMenuTarget, OssupApp, SortBy, ViewMode, theme,
+};
 
 fn cmp_ascii_ignore_case(a: &str, b: &str) -> Ordering {
     a.bytes()
@@ -105,7 +107,26 @@ impl OssupApp {
         self.active_input = ActiveInput::None;
         self.selected_key = Some(key.clone());
         if let Some(item) = self.items.iter().find(|i| i.key == key).cloned() {
-            self.context_menu = Some(ContextMenuState { pos, item });
+            self.context_menu = Some(ContextMenuState {
+                pos,
+                target: ContextMenuTarget::Item(item),
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_blank_context_menu(
+        &mut self,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_popovers();
+        self.active_input = ActiveInput::None;
+        if !self.current_bucket.is_empty() {
+            self.context_menu = Some(ContextMenuState {
+                pos,
+                target: ContextMenuTarget::Blank,
+            });
         }
         cx.notify();
     }
@@ -117,17 +138,14 @@ impl OssupApp {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let cm = self.context_menu.as_ref()?;
-        let item = cm.item.clone();
         let x: f32 = cm.pos.x.into();
         let y: f32 = cm.pos.y.into();
+        let est_h = match cm.target {
+            ContextMenuTarget::Blank => 60.0,
+            ContextMenuTarget::Item(_) => 224.0,
+        };
         let left = x.clamp(8.0, (win_w - 196.0).max(8.0));
-        let top = y.clamp(8.0, (win_h - 176.0).max(8.0));
-        let oss_uri = format!("oss://{}/{}", self.current_bucket, item.key);
-        let is_starred = item.is_dir
-            && self
-                .stars
-                .iter()
-                .any(|s| s.bucket == self.current_bucket && s.prefix == item.key);
+        let top = y.clamp(8.0, (win_h - est_h).max(8.0));
 
         let cm_row = |id: &'static str, icon_path: &'static str, label: &'static str| {
             div()
@@ -163,77 +181,126 @@ impl OssupApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
 
-        if item.is_dir {
-            let open_key = item.key.clone();
-            let dl_item = item.clone();
-            let star_key = item.key.clone();
-            let star_name = item.name.clone();
-            menu = menu
-                .child(cm_row("cm-open-dir", ui_icons::EXTERNAL, "打开目录").on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        let b = this.current_bucket.clone();
-                        this.navigate_to(b, open_key.clone(), cx);
-                    }),
-                ))
-                .child(
-                    cm_row("cm-dl-dir", ui_icons::DOWNLOAD, "下载目录到本地").on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.context_menu = None;
-                            this.start_download_item(dl_item.clone(), cx);
+        match &cm.target {
+            ContextMenuTarget::Blank => {
+                menu = menu.child(
+                    cm_row("cm-new-folder", ui_icons::FOLDER_PLUS, "新建文件夹").on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.open_new_folder_modal(window, cx);
                         }),
                     ),
-                )
-                .child(
-                    cm_row(
-                        "cm-star-dir",
-                        ui_icons::STAR,
-                        if is_starred { "取消收藏目录" } else { "收藏该目录" },
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        let b = this.current_bucket.clone();
-                        this.toggle_star_location(b, star_key.clone(), star_name.clone(), cx);
-                    })),
                 );
-        } else {
-            let prev_item = item.clone();
-            let dl_item = item.clone();
-            let ps_item = item.clone();
-            menu = menu
-                .child(cm_row("cm-preview", ui_icons::EXTERNAL, "预览").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.context_menu = None;
-                        this.open_preview(prev_item.clone(), cx);
-                    },
-                )))
-                .child(
-                    cm_row("cm-download", ui_icons::DOWNLOAD, "下载到本地").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.context_menu = None;
-                            this.start_download_item(dl_item.clone(), cx);
-                        },
-                    )),
-                )
-                .child(
-                    cm_row("cm-presign", ui_icons::SHARE, "生成临时链接").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.open_presign_modal(ps_item.clone(), cx);
-                        },
-                    )),
-                );
-        }
+            }
+            ContextMenuTarget::Item(item) => {
+                let item = item.clone();
+                let oss_uri = format!("oss://{}/{}", self.current_bucket, item.key);
+                let is_starred = item.is_dir
+                    && self
+                        .stars
+                        .iter()
+                        .any(|s| s.bucket == self.current_bucket && s.prefix == item.key);
 
-        menu = menu.child(
-            cm_row("cm-copy-uri", ui_icons::COPY, "复制 oss:// 路径").on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.context_menu = None;
-                    cx.write_to_clipboard(ClipboardItem::new_string(oss_uri.clone()));
-                    this.status_msg = Some("已复制 oss:// 路径".into());
-                    cx.notify();
-                },
-            )),
-        );
+                if item.is_dir {
+                    let open_key = item.key.clone();
+                    let dl_item = item.clone();
+                    let star_key = item.key.clone();
+                    let star_name = item.name.clone();
+                    menu = menu
+                        .child(cm_row("cm-open-dir", ui_icons::EXTERNAL, "打开目录").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                let b = this.current_bucket.clone();
+                                this.navigate_to(b, open_key.clone(), cx);
+                            }),
+                        ))
+                        .child(
+                            cm_row("cm-dl-dir", ui_icons::DOWNLOAD, "下载目录到本地").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.context_menu = None;
+                                    this.start_download_item(dl_item.clone(), cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            cm_row(
+                                "cm-star-dir",
+                                ui_icons::STAR,
+                                if is_starred { "取消收藏目录" } else { "收藏该目录" },
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                let b = this.current_bucket.clone();
+                                this.toggle_star_location(
+                                    b,
+                                    star_key.clone(),
+                                    star_name.clone(),
+                                    cx,
+                                );
+                            })),
+                        );
+                } else {
+                    let prev_item = item.clone();
+                    let dl_item = item.clone();
+                    let ps_item = item.clone();
+                    menu = menu
+                        .child(cm_row("cm-preview", ui_icons::EXTERNAL, "预览").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.open_preview(prev_item.clone(), cx);
+                            }),
+                        ))
+                        .child(
+                            cm_row("cm-download", ui_icons::DOWNLOAD, "下载到本地").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.context_menu = None;
+                                    this.start_download_item(dl_item.clone(), cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            cm_row("cm-presign", ui_icons::SHARE, "生成临时链接").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_presign_modal(ps_item.clone(), cx);
+                                }),
+                            ),
+                        );
+                }
+
+                let del_item = item.clone();
+                let del_label = if item.is_dir { "删除文件夹" } else { "删除文件" };
+                menu = menu
+                    .child(
+                        cm_row("cm-copy-uri", ui_icons::COPY, "复制 oss:// 路径").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                cx.write_to_clipboard(ClipboardItem::new_string(oss_uri.clone()));
+                                this.status_msg = Some("已复制 oss:// 路径".into());
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(div().my(px(2.)).h(px(1.)).bg(theme::border()))
+                    .child(
+                        div()
+                            .id("cm-delete")
+                            .h(px(30.))
+                            .px(px(9.))
+                            .rounded(px(6.))
+                            .hover(|s| s.bg(gpui::rgba(0xff5f571c)))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_xs()
+                            .text_color(theme::dot_close())
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_delete_confirm_modal(del_item.clone(), cx);
+                            }))
+                            .child(ui_icon(ui_icons::TRASH, 13., theme::dot_close()))
+                            .child(del_label),
+                    );
+            }
+        }
 
         Some(
             div()
@@ -330,6 +397,7 @@ impl OssupApp {
                                             .on_mouse_down(
                                                 MouseButton::Right,
                                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                    cx.stop_propagation();
                                                     this.open_context_menu(
                                                         key_rc.clone(),
                                                         ev.position,
@@ -440,6 +508,7 @@ impl OssupApp {
                                             .on_mouse_down(
                                                 MouseButton::Right,
                                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                    cx.stop_propagation();
                                                     this.open_context_menu(
                                                         key_rc.clone(),
                                                         ev.position,
@@ -556,6 +625,7 @@ impl OssupApp {
                                             .on_mouse_down(
                                                 MouseButton::Right,
                                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                    cx.stop_propagation();
                                                     this.open_context_menu(
                                                         key_rc.clone(),
                                                         ev.position,
@@ -663,6 +733,7 @@ impl OssupApp {
                                             .on_mouse_down(
                                                 MouseButton::Right,
                                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                    cx.stop_propagation();
                                                     this.open_context_menu(
                                                         key_rc.clone(),
                                                         ev.position,

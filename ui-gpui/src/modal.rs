@@ -4,19 +4,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
-    ObjectFit, ParentElement, ScrollStrategy, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, div, img, prelude::*, px, uniform_list,
+    AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ObjectFit, ParentElement, ScrollStrategy, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle, Window, div, img, prelude::*, px, uniform_list,
 };
 
 use crate::assets::ui_icons;
 use crate::ffi::{self, MediaPlayer, MediaState, OssItem, PreviewKind};
+use crate::login::char_to_byte;
 use crate::preview::{
     self, IMAGE_MAX_BYTES, MAIN_CODE_MAX_COLS, PreparedText, PreviewBody, PreviewState,
     TEXT_CHUNK_BYTES, ZIP_CODE_MAX_COLS, ZIP_ENTRY_MAX_BYTES, ZipMemberPreview,
 };
 use crate::ui::{format_size, render_thumb, ui_icon};
-use crate::{ActiveInput, CachedTextPreview, OssupApp, PREFETCH_MAX_BYTES, PREVIEW_CACHE_CAP, theme};
+use crate::{
+    ActiveInput, CachedTextPreview, DeleteConfirmModalState, NewFolderModalState, OssupApp,
+    PREFETCH_MAX_BYTES, PREVIEW_CACHE_CAP, theme,
+};
 
 impl OssupApp {
     pub(crate) fn close_preview(&mut self, cx: &mut Context<Self>) {
@@ -1710,6 +1714,791 @@ impl OssupApp {
                                             .child(if copied { "已复制" } else { "复制链接" }),
                                     )
                                 }),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn open_new_folder_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_popovers();
+        self.active_input = ActiveInput::None;
+        if self.current_bucket.is_empty() {
+            return;
+        }
+        self.new_folder_modal = Some(NewFolderModalState {
+            name: String::new(),
+            cursor: 0,
+            selected_all: false,
+            submitting: false,
+            error: None,
+        });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn handle_new_folder_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &ev.keystroke;
+        let cmd = ks.modifiers.control || ks.modifiers.platform;
+        let Some(nf) = &mut self.new_folder_modal else {
+            return;
+        };
+        if nf.submitting {
+            return;
+        }
+        if ks.key == "escape" {
+            self.new_folder_modal = None;
+            cx.notify();
+            return;
+        }
+        if ks.key == "enter" {
+            self.submit_new_folder(cx);
+            return;
+        }
+        let len = nf.name.chars().count();
+        nf.cursor = nf.cursor.min(len);
+
+        if cmd && ks.key.eq_ignore_ascii_case("a") {
+            nf.selected_all = true;
+            cx.notify();
+        } else if cmd && ks.key.eq_ignore_ascii_case("c") {
+            cx.write_to_clipboard(ClipboardItem::new_string(nf.name.clone()));
+        } else if cmd && ks.key.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                let clean = text.trim().replace(['\r', '\n'], "");
+                if nf.selected_all {
+                    nf.name.clear();
+                    nf.cursor = 0;
+                    nf.selected_all = false;
+                }
+                let b = char_to_byte(&nf.name, nf.cursor);
+                nf.name.insert_str(b, &clean);
+                nf.cursor += clean.chars().count();
+                nf.error = None;
+                cx.notify();
+            }
+        } else if ks.key == "left" {
+            if nf.selected_all {
+                nf.selected_all = false;
+                nf.cursor = 0;
+            } else {
+                nf.cursor = nf.cursor.saturating_sub(1);
+            }
+            cx.notify();
+        } else if ks.key == "right" {
+            if nf.selected_all {
+                nf.selected_all = false;
+                nf.cursor = len;
+            } else {
+                nf.cursor = (nf.cursor + 1).min(len);
+            }
+            cx.notify();
+        } else if ks.key == "home" {
+            nf.selected_all = false;
+            nf.cursor = 0;
+            cx.notify();
+        } else if ks.key == "end" {
+            nf.selected_all = false;
+            nf.cursor = len;
+            cx.notify();
+        } else if ks.key == "backspace" {
+            if nf.selected_all {
+                nf.name.clear();
+                nf.cursor = 0;
+                nf.selected_all = false;
+            } else if nf.cursor > 0 {
+                let s = char_to_byte(&nf.name, nf.cursor - 1);
+                let e = char_to_byte(&nf.name, nf.cursor);
+                nf.name.drain(s..e);
+                nf.cursor -= 1;
+            }
+            nf.error = None;
+            cx.notify();
+        } else if ks.key == "delete" {
+            if nf.selected_all {
+                nf.name.clear();
+                nf.cursor = 0;
+                nf.selected_all = false;
+            } else if nf.cursor < len {
+                let s = char_to_byte(&nf.name, nf.cursor);
+                let e = char_to_byte(&nf.name, nf.cursor + 1);
+                nf.name.drain(s..e);
+            }
+            nf.error = None;
+            cx.notify();
+        } else if !cmd && !ks.modifiers.alt {
+            if let Some(ch) = &ks.key_char {
+                if !ch.chars().any(|c| c.is_control()) {
+                    if nf.selected_all {
+                        nf.name.clear();
+                        nf.cursor = 0;
+                        nf.selected_all = false;
+                    }
+                    let b = char_to_byte(&nf.name, nf.cursor);
+                    nf.name.insert_str(b, ch);
+                    nf.cursor += ch.chars().count();
+                    nf.error = None;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn submit_new_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(clean) = self.new_folder_modal.as_ref().and_then(|nf| {
+            if nf.submitting {
+                None
+            } else {
+                Some(nf.name.trim().trim_matches('/').to_string())
+            }
+        }) else {
+            return;
+        };
+        if clean.is_empty() {
+            if let Some(nf) = &mut self.new_folder_modal {
+                nf.error = Some("请输入文件夹名称".into());
+            }
+            cx.notify();
+            return;
+        }
+        if clean.contains('\\')
+            || clean.chars().any(|c| c.is_control())
+            || clean.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            if let Some(nf) = &mut self.new_folder_modal {
+                nf.error = Some("文件夹名称包含非法路径字符".into());
+            }
+            cx.notify();
+            return;
+        }
+        if self.current_bucket.is_empty() || self.access_key_id.is_empty() {
+            if let Some(nf) = &mut self.new_folder_modal {
+                nf.error = Some("当前未连接到有效的 Bucket".into());
+            }
+            cx.notify();
+            return;
+        }
+
+        let oss_uri = format!("oss://{}/{}{}/", self.current_bucket, self.current_prefix, clean);
+        let ak = self.access_key_id.clone();
+        let sk = self.access_key_secret.clone();
+        let ep = if self.endpoint.trim().is_empty() {
+            "oss-cn-hangzhou.aliyuncs.com".to_string()
+        } else {
+            self.endpoint.clone()
+        };
+        let ossutil_bin = self.resolve_ossutil_bin();
+        let proxy_url = if self.direct {
+            self.direct_tunnel.as_ref().map(|t| t.proxy_url())
+        } else {
+            None
+        };
+        let gen = self.session_gen;
+
+        if let Some(nf) = &mut self.new_folder_modal {
+            nf.submitting = true;
+            nf.error = None;
+        }
+        cx.notify();
+
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move {
+                    ffi::ossutil_mkdir(&ak, &sk, &ep, &ossutil_bin, proxy_url.as_deref(), &oss_uri)
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                if app.session_gen != gen {
+                    return;
+                }
+                match res {
+                    Ok(()) => {
+                        app.new_folder_modal = None;
+                        app.status_msg = Some(format!("已新建文件夹：{clean}"));
+                        app.refresh(cx);
+                    }
+                    Err(e) => {
+                        if let Some(m) = &mut app.new_folder_modal {
+                            m.submitting = false;
+                            m.error = Some(format!("创建失败：{e}"));
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn render_new_folder_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let nf = self.new_folder_modal.as_ref()?;
+        let parent_uri = format!("oss://{}/{}", self.current_bucket, self.current_prefix);
+        let submitting = nf.submitting;
+        let sel_all = nf.selected_all;
+        let err = nf.error.clone();
+        let char_len = nf.name.chars().count();
+        let cur = nf.cursor.min(char_len);
+        let split_b = char_to_byte(&nf.name, cur);
+        let before = nf.name[..split_b].to_string();
+        let after = nf.name[split_b..].to_string();
+        let empty = nf.name.is_empty();
+
+        Some(
+            div()
+                .id("new-folder-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(gpui::rgba(0x000000aa))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        if !this.new_folder_modal.as_ref().is_some_and(|m| m.submitting) {
+                            this.new_folder_modal = None;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .id("new-folder-card")
+                        .w(px(420.))
+                        .max_w_full()
+                        .rounded(px(14.))
+                        .bg(theme::bg_menu())
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .h(px(46.))
+                                .px(px(16.))
+                                .border_b_1()
+                                .border_color(theme::border())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .text_sm()
+                                        .text_color(theme::text())
+                                        .child(ui_icon(ui_icons::FOLDER_PLUS, 15., theme::accent()))
+                                        .child("新建文件夹"),
+                                )
+                                .child(
+                                    div()
+                                        .id("new-folder-close")
+                                        .size(px(26.))
+                                        .rounded(px(7.))
+                                        .hover(|s| s.bg(theme::bg_hover()))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if !this
+                                                .new_folder_modal
+                                                .as_ref()
+                                                .is_some_and(|m| m.submitting)
+                                            {
+                                                this.new_folder_modal = None;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(ui_icon(ui_icons::CLOSE, 13., theme::text_dull())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .p(px(18.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(theme::text_faint())
+                                        .child(parent_uri),
+                                )
+                                .child(
+                                    div()
+                                        .id("new-folder-input")
+                                        .h(px(36.))
+                                        .px(px(10.))
+                                        .rounded(px(8.))
+                                        .bg(theme::bg_input())
+                                        .border_1()
+                                        .border_color(theme::accent())
+                                        .overflow_hidden()
+                                        .flex()
+                                        .items_center()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(m) = &mut this.new_folder_modal {
+                                                m.selected_all = false;
+                                            }
+                                            window.focus(&this.focus_handle, cx);
+                                            cx.notify();
+                                        }))
+                                        .child(if empty {
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .w(px(1.5))
+                                                        .h(px(14.))
+                                                        .mr(px(2.))
+                                                        .flex_shrink_0()
+                                                        .bg(theme::accent()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .whitespace_nowrap()
+                                                        .text_xs()
+                                                        .text_color(theme::text_faint())
+                                                        .child("输入文件夹名称"),
+                                                )
+                                                .into_any_element()
+                                        } else if sel_all {
+                                            div()
+                                                .bg(gpui::rgba(0x249cff44))
+                                                .rounded(px(3.))
+                                                .px(px(2.))
+                                                .whitespace_nowrap()
+                                                .text_xs()
+                                                .text_color(theme::text())
+                                                .child(nf.name.clone())
+                                                .into_any_element()
+                                        } else {
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .whitespace_nowrap()
+                                                .text_xs()
+                                                .text_color(theme::text())
+                                                .when(!before.is_empty(), |d| d.child(before))
+                                                .child(
+                                                    div()
+                                                        .w(px(1.5))
+                                                        .h(px(14.))
+                                                        .flex_shrink_0()
+                                                        .bg(theme::accent()),
+                                                )
+                                                .when(!after.is_empty(), |d| d.child(after))
+                                                .into_any_element()
+                                        }),
+                                )
+                                .when_some(err, |el, msg| {
+                                    el.child(
+                                        div()
+                                            .px(px(10.))
+                                            .py(px(8.))
+                                            .rounded(px(8.))
+                                            .bg(gpui::rgba(0xff5f571c))
+                                            .border_1()
+                                            .border_color(gpui::rgba(0xff5f5744))
+                                            .text_xs()
+                                            .text_color(theme::dot_close())
+                                            .child(msg),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .h(px(50.))
+                                .px(px(16.))
+                                .border_t_1()
+                                .border_color(theme::border())
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .id("new-folder-cancel")
+                                        .h(px(30.))
+                                        .px(px(12.))
+                                        .rounded(px(8.))
+                                        .bg(theme::bg_box())
+                                        .border_1()
+                                        .border_color(theme::border())
+                                        .hover(|s| s.bg(theme::bg_hover()))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(theme::text_dull())
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if !this
+                                                .new_folder_modal
+                                                .as_ref()
+                                                .is_some_and(|m| m.submitting)
+                                            {
+                                                this.new_folder_modal = None;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child("取消"),
+                                )
+                                .child(
+                                    div()
+                                        .id("new-folder-confirm")
+                                        .h(px(30.))
+                                        .px(px(14.))
+                                        .rounded(px(8.))
+                                        .bg(if submitting {
+                                            theme::bg_selected()
+                                        } else {
+                                            theme::accent()
+                                        })
+                                        .hover(|s| {
+                                            if submitting { s } else { s.bg(gpui::rgb(0x1b8ae8)) }
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(gpui::rgb(0xffffff))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.submit_new_folder(cx);
+                                        }))
+                                        .child(if submitting { "创建中…" } else { "创建" }),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn open_delete_confirm_modal(&mut self, item: OssItem, cx: &mut Context<Self>) {
+        self.close_popovers();
+        self.active_input = ActiveInput::None;
+        if self.current_bucket.is_empty() {
+            return;
+        }
+        self.delete_confirm_modal = Some(DeleteConfirmModalState {
+            bucket: self.current_bucket.clone(),
+            item,
+            submitting: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn submit_delete_item(&mut self, cx: &mut Context<Self>) {
+        let Some((bucket, item)) = self.delete_confirm_modal.as_ref().and_then(|dm| {
+            if dm.submitting {
+                None
+            } else {
+                Some((dm.bucket.clone(), dm.item.clone()))
+            }
+        }) else {
+            return;
+        };
+        if self.access_key_id.is_empty() {
+            if let Some(dm) = &mut self.delete_confirm_modal {
+                dm.error = Some("请先配置 OSS 账号凭证".into());
+            }
+            cx.notify();
+            return;
+        }
+        let key = if item.is_dir && !item.key.ends_with('/') {
+            format!("{}/", item.key)
+        } else {
+            item.key.clone()
+        };
+        let oss_uri = format!("oss://{bucket}/{key}");
+        let recursive = item.is_dir;
+        let ak = self.access_key_id.clone();
+        let sk = self.access_key_secret.clone();
+        let ep = if self.endpoint.trim().is_empty() {
+            "oss-cn-hangzhou.aliyuncs.com".to_string()
+        } else {
+            self.endpoint.clone()
+        };
+        let ossutil_bin = self.resolve_ossutil_bin();
+        let proxy_url = if self.direct {
+            self.direct_tunnel.as_ref().map(|t| t.proxy_url())
+        } else {
+            None
+        };
+        let gen = self.session_gen;
+
+        if let Some(dm) = &mut self.delete_confirm_modal {
+            dm.submitting = true;
+            dm.error = None;
+        }
+        cx.notify();
+
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move {
+                    ffi::ossutil_rm(
+                        &ak,
+                        &sk,
+                        &ep,
+                        &ossutil_bin,
+                        proxy_url.as_deref(),
+                        &oss_uri,
+                        recursive,
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                if app.session_gen != gen {
+                    return;
+                }
+                match res {
+                    Ok(()) => {
+                        app.delete_confirm_modal = None;
+                        if app.selected_key.as_deref() == Some(item.key.as_str()) {
+                            app.selected_key = None;
+                        }
+                        app.status_msg = Some(format!("已删除：{}", item.name));
+                        app.refresh(cx);
+                    }
+                    Err(e) => {
+                        if let Some(m) = &mut app.delete_confirm_modal {
+                            m.submitting = false;
+                            m.error = Some(format!("删除失败：{e}"));
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn render_delete_confirm_modal(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let dm = self.delete_confirm_modal.as_ref()?;
+        let is_dir = dm.item.is_dir;
+        let title = if is_dir { "确认删除文件夹" } else { "确认删除文件" };
+        let hint = if is_dir {
+            "将通过 ossutil 递归删除该文件夹及其中所有文件，此操作不可恢复。"
+        } else {
+            "将通过 ossutil 永久删除该 OSS 文件，此操作不可恢复。"
+        };
+        let name = dm.item.name.clone();
+        let uri = format!("oss://{}/{}", dm.bucket, dm.item.key);
+        let submitting = dm.submitting;
+        let err = dm.error.clone();
+
+        Some(
+            div()
+                .id("delete-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(gpui::rgba(0x000000aa))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        if !this
+                            .delete_confirm_modal
+                            .as_ref()
+                            .is_some_and(|m| m.submitting)
+                        {
+                            this.delete_confirm_modal = None;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .id("delete-card")
+                        .w(px(440.))
+                        .max_w_full()
+                        .rounded(px(14.))
+                        .bg(theme::bg_menu())
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .h(px(46.))
+                                .px(px(16.))
+                                .border_b_1()
+                                .border_color(theme::border())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .text_sm()
+                                        .text_color(theme::text())
+                                        .child(ui_icon(ui_icons::TRASH, 15., theme::dot_close()))
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .id("delete-close")
+                                        .size(px(26.))
+                                        .rounded(px(7.))
+                                        .hover(|s| s.bg(theme::bg_hover()))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if !this
+                                                .delete_confirm_modal
+                                                .as_ref()
+                                                .is_some_and(|m| m.submitting)
+                                            {
+                                                this.delete_confirm_modal = None;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(ui_icon(ui_icons::CLOSE, 13., theme::text_dull())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .p(px(18.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::text_dull())
+                                        .child(hint),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(10.))
+                                        .py(px(8.))
+                                        .rounded(px(8.))
+                                        .bg(theme::bg_input())
+                                        .border_1()
+                                        .border_color(theme::border())
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_sm()
+                                                .text_color(theme::text())
+                                                .child(name),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(theme::text_faint())
+                                                .child(uri),
+                                        ),
+                                )
+                                .when_some(err, |el, msg| {
+                                    el.child(
+                                        div()
+                                            .px(px(10.))
+                                            .py(px(8.))
+                                            .rounded(px(8.))
+                                            .bg(gpui::rgba(0xff5f571c))
+                                            .border_1()
+                                            .border_color(gpui::rgba(0xff5f5744))
+                                            .text_xs()
+                                            .text_color(theme::dot_close())
+                                            .child(msg),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .h(px(50.))
+                                .px(px(16.))
+                                .border_t_1()
+                                .border_color(theme::border())
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .id("delete-cancel")
+                                        .h(px(30.))
+                                        .px(px(12.))
+                                        .rounded(px(8.))
+                                        .bg(theme::bg_box())
+                                        .border_1()
+                                        .border_color(theme::border())
+                                        .hover(|s| s.bg(theme::bg_hover()))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(theme::text_dull())
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if !this
+                                                .delete_confirm_modal
+                                                .as_ref()
+                                                .is_some_and(|m| m.submitting)
+                                            {
+                                                this.delete_confirm_modal = None;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child("取消"),
+                                )
+                                .child(
+                                    div()
+                                        .id("delete-confirm")
+                                        .h(px(30.))
+                                        .px(px(14.))
+                                        .rounded(px(8.))
+                                        .bg(if submitting {
+                                            theme::bg_selected()
+                                        } else {
+                                            theme::dot_close()
+                                        })
+                                        .hover(|s| {
+                                            if submitting { s } else { s.bg(gpui::rgb(0xe04840)) }
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(gpui::rgb(0xffffff))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.submit_delete_item(cx);
+                                        }))
+                                        .child(if submitting { "删除中…" } else { "确认删除" }),
+                                ),
                         ),
                 )
                 .into_any_element(),

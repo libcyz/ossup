@@ -1,15 +1,21 @@
 //! Pure-black dotted world map login page (Cal.com-inspired Noir aesthetic).
 
+use std::time::Duration;
+
 use gpui::{
-    ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea,
-    div, img, prelude::*, px, rgb,
+    ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
+    prelude::*, px, rgb,
 };
 
 use crate::assets::ui_icons;
 use crate::ffi::{self, Account, DirectTunnel, OssClient};
-use crate::ui::ui_icon;
+use crate::ui::{ui_icon, window_titlebar_controls};
 use crate::{OssupApp, theme};
+
+pub(crate) fn char_to_byte(s: &str, char_idx: usize) -> usize {
+    s.char_indices().nth(char_idx).map_or(s.len(), |(b, _)| b)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LoginField {
@@ -29,6 +35,10 @@ pub(crate) struct LoginForm {
     pub(crate) remember: bool,
     pub(crate) submitting: bool,
     pub(crate) selected_all: bool,
+    pub(crate) cursor: usize,
+    pub(crate) cursor_visible: bool,
+    pub(crate) blink_gen: u64,
+    pub(crate) blink_running: bool,
     pub(crate) error: Option<String>,
 }
 
@@ -44,18 +54,167 @@ impl Default for LoginForm {
             remember: true,
             submitting: false,
             selected_all: false,
+            cursor: 0,
+            cursor_visible: true,
+            blink_gen: 0,
+            blink_running: false,
             error: None,
         }
     }
 }
 
 impl LoginForm {
+    fn field_str(&self, f: LoginField) -> &str {
+        match f {
+            LoginField::AccessKeyId => &self.access_key_id,
+            LoginField::AccessKeySecret => &self.access_key_secret,
+            LoginField::Endpoint => &self.endpoint,
+            LoginField::Name => &self.name,
+        }
+    }
+
     fn field_mut(&mut self, f: LoginField) -> &mut String {
         match f {
             LoginField::AccessKeyId => &mut self.access_key_id,
             LoginField::AccessKeySecret => &mut self.access_key_secret,
             LoginField::Endpoint => &mut self.endpoint,
             LoginField::Name => &mut self.name,
+        }
+    }
+
+    fn touch_caret(&mut self) {
+        self.cursor_visible = true;
+        self.blink_gen = self.blink_gen.wrapping_add(1);
+    }
+
+    pub(crate) fn focus_field(&mut self, field: LoginField) {
+        self.active_field = Some(field);
+        self.selected_all = false;
+        self.cursor = self.field_str(field).chars().count();
+        self.touch_caret();
+    }
+
+    fn active_len(&self) -> usize {
+        self.active_field
+            .map_or(0, |f| self.field_str(f).chars().count())
+    }
+
+    pub(crate) fn move_left(&mut self) {
+        let len = self.active_len();
+        if self.selected_all {
+            self.selected_all = false;
+            self.cursor = 0;
+        } else {
+            self.cursor = self.cursor.min(len).saturating_sub(1);
+        }
+        self.touch_caret();
+    }
+
+    pub(crate) fn move_right(&mut self) {
+        let len = self.active_len();
+        if self.selected_all {
+            self.selected_all = false;
+            self.cursor = len;
+        } else {
+            self.cursor = (self.cursor.min(len) + 1).min(len);
+        }
+        self.touch_caret();
+    }
+
+    pub(crate) fn move_home(&mut self) {
+        self.selected_all = false;
+        self.cursor = 0;
+        self.touch_caret();
+    }
+
+    pub(crate) fn move_end(&mut self) {
+        self.selected_all = false;
+        self.cursor = self.active_len();
+        self.touch_caret();
+    }
+
+    pub(crate) fn insert_text(&mut self, text: &str) {
+        let Some(field) = self.active_field else {
+            return;
+        };
+        let sel_all = self.selected_all;
+        self.selected_all = false;
+        let cur = if sel_all {
+            0
+        } else {
+            self.cursor.min(self.field_str(field).chars().count())
+        };
+        let buf = self.field_mut(field);
+        if sel_all {
+            buf.clear();
+        }
+        let b = char_to_byte(buf, cur);
+        buf.insert_str(b, text);
+        self.cursor = cur + text.chars().count();
+        self.error = None;
+        self.touch_caret();
+    }
+
+    pub(crate) fn backspace(&mut self) {
+        let Some(field) = self.active_field else {
+            return;
+        };
+        if self.selected_all {
+            self.selected_all = false;
+            self.field_mut(field).clear();
+            self.cursor = 0;
+        } else {
+            let cur = self.cursor.min(self.field_str(field).chars().count());
+            if cur > 0 {
+                let buf = self.field_mut(field);
+                let s = char_to_byte(buf, cur - 1);
+                let e = char_to_byte(buf, cur);
+                buf.drain(s..e);
+                self.cursor = cur - 1;
+            }
+        }
+        self.error = None;
+        self.touch_caret();
+    }
+
+    pub(crate) fn delete_forward(&mut self) {
+        let Some(field) = self.active_field else {
+            return;
+        };
+        if self.selected_all {
+            self.selected_all = false;
+            self.field_mut(field).clear();
+            self.cursor = 0;
+        } else {
+            let len = self.field_str(field).chars().count();
+            let cur = self.cursor.min(len);
+            if cur < len {
+                let buf = self.field_mut(field);
+                let s = char_to_byte(buf, cur);
+                let e = char_to_byte(buf, cur + 1);
+                buf.drain(s..e);
+            }
+            self.cursor = cur;
+        }
+        self.error = None;
+        self.touch_caret();
+    }
+
+    fn slice_visible(display: &str, cursor: usize, max_vis: usize) -> (&str, &str) {
+        let total = display.chars().count();
+        let cur = cursor.min(total);
+        let start_char = cur.saturating_sub(max_vis);
+        let start_b = char_to_byte(display, start_char);
+        let cur_b = char_to_byte(display, cur);
+        (&display[start_b..cur_b], &display[cur_b..])
+    }
+
+    fn max_visible_chars(f: LoginField) -> usize {
+        match f {
+            LoginField::AccessKeyId => 38,
+            LoginField::AccessKeySecret => 34,
+            LoginField::Endpoint => 28,
+            LoginField::Name => 12,
         }
     }
 
@@ -76,16 +235,50 @@ impl LoginForm {
 }
 
 impl OssupApp {
+    pub(crate) fn start_login_blink(&mut self, cx: &mut Context<Self>) {
+        if self.login.blink_running || !self.login_open {
+            return;
+        }
+        self.login.blink_running = true;
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut last_gen = u64::MAX;
+            loop {
+                bg.timer(Duration::from_millis(530)).await;
+                let keep_going = this
+                    .update(cx, |app, cx| {
+                        if !app.login_open {
+                            app.login.blink_running = false;
+                            return false;
+                        }
+                        if app.login.blink_gen != last_gen {
+                            last_gen = app.login.blink_gen;
+                            app.login.cursor_visible = true;
+                        } else {
+                            app.login.cursor_visible = !app.login.cursor_visible;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn open_login_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popovers();
         self.login.error = None;
         self.login.submitting = false;
-        self.login.selected_all = false;
-        self.login.active_field = Some(LoginField::AccessKeyId);
         if self.login.endpoint.trim().is_empty() {
             self.login.endpoint = "oss-cn-hangzhou.aliyuncs.com".into();
         }
+        self.login.focus_field(LoginField::AccessKeyId);
         self.login_open = true;
+        self.start_login_blink(cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -112,8 +305,8 @@ impl OssupApp {
         }
         if ks.key == "tab" {
             let cur = self.login.active_field.unwrap_or(LoginField::AccessKeyId);
-            self.login.active_field = Some(LoginForm::next_field(cur, ks.modifiers.shift));
-            self.login.selected_all = false;
+            self.login
+                .focus_field(LoginForm::next_field(cur, ks.modifiers.shift));
             cx.notify();
             return;
         }
@@ -124,46 +317,39 @@ impl OssupApp {
 
         if cmd && ks.key.eq_ignore_ascii_case("a") {
             self.login.selected_all = true;
+            self.login.touch_caret();
             cx.notify();
         } else if cmd && ks.key.eq_ignore_ascii_case("c") && field != LoginField::AccessKeySecret {
-            let txt = self.login.field_mut(field).clone();
+            let txt = self.login.field_str(field).to_string();
             cx.write_to_clipboard(ClipboardItem::new_string(txt));
         } else if cmd && ks.key.eq_ignore_ascii_case("v") {
             if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                 let clean = text.trim().replace(['\r', '\n'], "");
-                let selected_all = self.login.selected_all;
-                self.login.selected_all = false;
-                let buf = self.login.field_mut(field);
-                if selected_all {
-                    *buf = clean;
-                } else {
-                    buf.push_str(&clean);
-                }
-                self.login.error = None;
+                self.login.insert_text(&clean);
                 cx.notify();
             }
+        } else if ks.key == "left" {
+            self.login.move_left();
+            cx.notify();
+        } else if ks.key == "right" {
+            self.login.move_right();
+            cx.notify();
+        } else if ks.key == "home" {
+            self.login.move_home();
+            cx.notify();
+        } else if ks.key == "end" {
+            self.login.move_end();
+            cx.notify();
         } else if ks.key == "backspace" {
-            let selected_all = self.login.selected_all;
-            self.login.selected_all = false;
-            let buf = self.login.field_mut(field);
-            if selected_all {
-                buf.clear();
-            } else {
-                buf.pop();
-            }
-            self.login.error = None;
+            self.login.backspace();
+            cx.notify();
+        } else if ks.key == "delete" {
+            self.login.delete_forward();
             cx.notify();
         } else if !cmd && !ks.modifiers.alt {
             if let Some(ch) = &ks.key_char {
                 if !ch.chars().any(|c| c.is_control()) {
-                    let selected_all = self.login.selected_all;
-                    self.login.selected_all = false;
-                    let buf = self.login.field_mut(field);
-                    if selected_all {
-                        buf.clear();
-                    }
-                    buf.push_str(ch);
-                    self.login.error = None;
+                    self.login.insert_text(ch);
                     cx.notify();
                 }
             }
@@ -278,6 +464,8 @@ impl OssupApp {
         let submitting = self.login.submitting;
         let active_field = self.login.active_field;
         let sel_all = self.login.selected_all;
+        let cursor = self.login.cursor;
+        let caret_on = self.login.cursor_visible;
 
         let render_field = |id: &'static str,
                             label: &'static str,
@@ -289,11 +477,74 @@ impl OssupApp {
                             cx: &mut Context<Self>| {
             let focused = active_field == Some(field);
             let shown = if masked && !value.is_empty() {
-                "•".repeat(value.chars().count().min(36))
+                "•".repeat(value.chars().count())
             } else {
                 value
             };
             let empty = shown.is_empty();
+            let caret_bg = if caret_on {
+                gpui::rgba(0xf4f4f6ff)
+            } else {
+                gpui::rgba(0x00000000)
+            };
+
+            let inner_el = if empty {
+                div()
+                    .flex()
+                    .items_center()
+                    .when(focused, |d| {
+                        d.child(
+                            div()
+                                .w(px(1.5))
+                                .h(px(14.))
+                                .mr(px(1.))
+                                .flex_shrink_0()
+                                .bg(caret_bg),
+                        )
+                    })
+                    .when(!placeholder.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_xs()
+                                .text_color(rgb(0x52525b))
+                                .child(placeholder),
+                        )
+                    })
+                    .into_any_element()
+            } else if focused && sel_all {
+                div()
+                    .bg(gpui::rgba(0x249cff44))
+                    .rounded(px(3.))
+                    .px(px(2.))
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(rgb(0xf4f4f6))
+                    .child(shown)
+                    .into_any_element()
+            } else if focused {
+                let (before, after) =
+                    LoginForm::slice_visible(&shown, cursor, LoginForm::max_visible_chars(field));
+                let before = before.to_string();
+                let after = after.to_string();
+                div()
+                    .flex()
+                    .items_center()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(rgb(0xf4f4f6))
+                    .when(!before.is_empty(), |d| d.child(before))
+                    .child(div().w(px(1.5)).h(px(14.)).flex_shrink_0().bg(caret_bg))
+                    .when(!after.is_empty(), |d| d.child(after))
+                    .into_any_element()
+            } else {
+                div()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(rgb(0xf4f4f6))
+                    .child(shown)
+                    .into_any_element()
+            };
 
             div()
                 .flex()
@@ -314,8 +565,12 @@ impl OssupApp {
                         .gap(px(6.))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.login.active_field = Some(field);
-                            this.login.selected_all = false;
+                            if this.login.active_field != Some(field) {
+                                this.login.focus_field(field);
+                            } else {
+                                this.login.selected_all = false;
+                                this.login.touch_caret();
+                            }
                             window.focus(&this.focus_handle, cx);
                             cx.notify();
                         }))
@@ -326,36 +581,7 @@ impl OssupApp {
                                 .overflow_hidden()
                                 .flex()
                                 .items_center()
-                                .child(
-                                    div()
-                                        .when(focused && sel_all && !empty, |d| {
-                                            d.bg(gpui::rgba(0x249cff44))
-                                                .rounded(px(3.))
-                                                .px(px(2.))
-                                        })
-                                        .whitespace_nowrap()
-                                        .text_xs()
-                                        .text_color(if empty {
-                                            rgb(0x52525b)
-                                        } else {
-                                            rgb(0xf4f4f6)
-                                        })
-                                        .child(if empty {
-                                            placeholder.to_string()
-                                        } else {
-                                            shown
-                                        }),
-                                )
-                                .when(focused, |d| {
-                                    d.child(
-                                        div()
-                                            .w(px(1.5))
-                                            .h(px(13.))
-                                            .ml(px(1.))
-                                            .flex_shrink_0()
-                                            .bg(rgb(0xf4f4f6)),
-                                    )
-                                }),
+                                .child(inner_el),
                         )
                         .when(show_eye, |el| {
                             let is_shown = !masked;
@@ -370,8 +596,12 @@ impl OssupApp {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.login.show_secret = !this.login.show_secret;
+                                        this.login.touch_caret();
                                         cx.notify();
                                     }))
                                     .child(ui_icon(
@@ -398,47 +628,6 @@ impl OssupApp {
                         img(SharedString::from(ui_icons::WORLD_DOTS))
                             .size_full()
                             .object_fit(ObjectFit::Cover),
-                    ),
-            )
-            // Draggable top bar + traffic lights
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(40.))
-                    .px(px(14.))
-                    .window_control_area(WindowControlArea::Drag)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("login-win-close")
-                            .size(px(12.))
-                            .rounded_full()
-                            .bg(theme::dot_close())
-                            .cursor_pointer()
-                            .on_click(|_, window, _| window.remove_window()),
-                    )
-                    .child(
-                        div()
-                            .id("login-win-min")
-                            .size(px(12.))
-                            .rounded_full()
-                            .bg(theme::dot_min())
-                            .cursor_pointer()
-                            .on_click(|_, window, _| window.minimize_window()),
-                    )
-                    .child(
-                        div()
-                            .id("login-win-max")
-                            .size(px(12.))
-                            .rounded_full()
-                            .bg(theme::dot_max())
-                            .cursor_pointer()
-                            .on_click(|_, window, _| window.zoom_window()),
                     ),
             )
             // Centered Cal.com-style matte Noir login card
@@ -722,5 +911,97 @@ impl OssupApp {
                         "ap-southeast-1",
                     ]),
             )
+            // Topmost traffic lights + separate drag spacer (always above login container)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(40.))
+                    .px(px(12.))
+                    .child(window_titlebar_controls("login-win")),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_moves_and_edits_ak_sk_mid_string() {
+        let mut form = LoginForm::default();
+        form.focus_field(LoginField::AccessKeyId);
+        form.insert_text("LTAI1234");
+        assert_eq!(form.cursor, 8);
+
+        form.move_left();
+        form.move_left();
+        form.insert_text("XY");
+        assert_eq!(form.access_key_id, "LTAI12XY34");
+        assert_eq!(form.cursor, 8);
+
+        form.backspace();
+        assert_eq!(form.access_key_id, "LTAI12X34");
+        form.delete_forward();
+        assert_eq!(form.access_key_id, "LTAI12X4");
+
+        form.move_home();
+        form.insert_text("A");
+        form.move_end();
+        form.insert_text("Z");
+        assert_eq!(form.access_key_id, "ALTAI12X4Z");
+
+        form.focus_field(LoginField::AccessKeySecret);
+        form.insert_text("sec999");
+        form.move_left();
+        form.move_left();
+        form.backspace();
+        form.insert_text("0");
+        assert_eq!(form.access_key_secret, "sec099");
+    }
+
+    #[test]
+    fn utf8_multibyte_editing_and_visible_slice() {
+        let mut form = LoginForm::default();
+        form.focus_field(LoginField::Name);
+        form.insert_text("生产账号");
+        form.move_left();
+        form.move_left();
+        form.insert_text("主");
+        assert_eq!(form.name, "生产主账号");
+        form.delete_forward();
+        assert_eq!(form.name, "生产主号");
+
+        let masked = "•".repeat(40);
+        let (before, after) = LoginForm::slice_visible(&masked, 40, 34);
+        assert_eq!(before.chars().count(), 34);
+        assert!(after.is_empty());
+
+        let (before2, after2) = LoginForm::slice_visible(&masked, 10, 34);
+        assert_eq!(before2.chars().count(), 10);
+        assert_eq!(after2.chars().count(), 30);
+    }
+
+    #[test]
+    fn select_all_and_arrow_collapse() {
+        let mut form = LoginForm::default();
+        form.focus_field(LoginField::AccessKeyId);
+        form.insert_text("OLDKEY");
+        form.selected_all = true;
+        form.move_left();
+        assert!(!form.selected_all);
+        assert_eq!(form.cursor, 0);
+
+        form.selected_all = true;
+        form.move_right();
+        assert!(!form.selected_all);
+        assert_eq!(form.cursor, 6);
+
+        form.selected_all = true;
+        form.insert_text("NEW");
+        assert_eq!(form.access_key_id, "NEW");
+        assert_eq!(form.cursor, 3);
     }
 }

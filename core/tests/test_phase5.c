@@ -105,6 +105,73 @@ static void test_transfer_subprocess_e2e(void)
 	(void)ossup_pal_remove_file(script_path);
 	printf("  PASS  test_transfer_subprocess_e2e\n");
 }
+
+static void test_ossutil_ops_offline(void)
+{
+	const char *script_path = "/tmp/ossup_mock_ops.sh";
+	const char *args_path = "/tmp/ossup_mock_ops.args";
+	const char *script =
+		"#!/bin/sh\n"
+		"printf '%s\\n' \"$@\" > /tmp/ossup_mock_ops.args\n"
+		"for a in \"$@\"; do\n"
+		"  if [ \"$a\" = \"oss://demo/fail/\" ]; then\n"
+		"    printf 'Error: directory already exists\\n'\n"
+		"    printf '0.002(s) elapsed\\n'\n"
+		"    exit 1\n"
+		"  fi\n"
+		"done\n"
+		"exit 0\n";
+	struct ossup_cfg cfg;
+	struct ossup_buf captured = OSSUP_BUF_INIT;
+	char err[256] = { 0 };
+
+	assert(ossup_pal_write_file_0600(script_path, script, strlen(script)) == OSSUP_OK);
+	assert(chmod(script_path, 0700) == 0);
+
+	ossup_cfg_init(&cfg);
+	ossup_strlcpy(cfg.access_key_id, "AK_TEST", sizeof(cfg.access_key_id));
+	ossup_strlcpy(cfg.access_key_secret, "SK_TEST", sizeof(cfg.access_key_secret));
+	ossup_strlcpy(cfg.endpoint, "oss-cn-hangzhou.aliyuncs.com", sizeof(cfg.endpoint));
+
+	/* Safety guards reject bucket-root and ambiguous recursive paths */
+	assert(ossup_ossutil_mkdir(&cfg, script_path, NULL, "oss://demo/", err, sizeof(err)) == -OSSUP_EINVAL);
+	assert(ossup_ossutil_rm(&cfg, script_path, NULL, "oss://demo/", true, err, sizeof(err)) == -OSSUP_EINVAL);
+	assert(ossup_ossutil_rm(&cfg, script_path, NULL, "oss://demo/dir", true, err, sizeof(err)) == -OSSUP_EINVAL);
+	assert(ossup_ossutil_rm(&cfg, script_path, NULL, "oss://demo/dir/", false, err, sizeof(err)) == -OSSUP_EINVAL);
+
+	/* mkdir passes expected subcommand, URI, region, and proxy */
+	assert(ossup_ossutil_mkdir(&cfg, script_path, "http://127.0.0.1:9999",
+				   "oss://demo/sub/newdir/", err, sizeof(err)) == OSSUP_OK);
+	assert(ossup_pal_read_file(args_path, &captured) == OSSUP_OK);
+	assert(strstr(captured.data, "mkdir\noss://demo/sub/newdir/\n-c\n") != NULL);
+	assert(strstr(captured.data, "--region\ncn-hangzhou\n") != NULL);
+	assert(strstr(captured.data, "--proxy\nhttp://127.0.0.1:9999\n") != NULL);
+	ossup_buf_reset(&captured);
+
+	/* Single-file rm passes -f without -r */
+	assert(ossup_ossutil_rm(&cfg, script_path, NULL, "oss://demo/a.txt",
+				false, err, sizeof(err)) == OSSUP_OK);
+	assert(ossup_pal_read_file(args_path, &captured) == OSSUP_OK);
+	assert(strstr(captured.data, "rm\noss://demo/a.txt\n-f\n-c\n") != NULL);
+	assert(strstr(captured.data, "\n-r\n") == NULL);
+	ossup_buf_reset(&captured);
+
+	/* Recursive folder rm passes both -f and -r */
+	assert(ossup_ossutil_rm(&cfg, script_path, NULL, "oss://demo/sub/",
+				true, err, sizeof(err)) == OSSUP_OK);
+	assert(ossup_pal_read_file(args_path, &captured) == OSSUP_OK);
+	assert(strstr(captured.data, "rm\noss://demo/sub/\n-f\n-r\n-c\n") != NULL);
+	ossup_buf_free(&captured);
+
+	/* Non-zero exit captures error diagnostic instead of elapsed trailer */
+	assert(ossup_ossutil_mkdir(&cfg, script_path, NULL, "oss://demo/fail/",
+				   err, sizeof(err)) == -OSSUP_EIO);
+	assert(strstr(err, "directory already exists") != NULL);
+
+	(void)ossup_pal_remove_file(script_path);
+	(void)ossup_pal_remove_file(args_path);
+	printf("  PASS  test_ossutil_ops_offline\n");
+}
 #endif
 
 static void test_media_lifecycle(void)
@@ -139,6 +206,7 @@ int main(void)
 	test_transfer_progress_parser();
 #ifndef _WIN32
 	test_transfer_subprocess_e2e();
+	test_ossutil_ops_offline();
 #endif
 	test_media_lifecycle();
 	printf("All Phase 5 tests passed.\n");

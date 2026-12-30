@@ -2,12 +2,69 @@
 
 use gpui::{
     Div, ElementId, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, Rgba, SharedString, Stateful, Styled, div, img,
-    prelude::*, px, svg,
+    IntoElement, MouseButton, ObjectFit, ParentElement, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, WindowControlArea, div, img, prelude::*, px, svg,
 };
 
 use crate::assets::resolve_icon;
 use crate::theme;
+
+/// Traffic-light window controls paired with a separate sibling drag spacer.
+/// Keeping `WindowControlArea::Drag` off the buttons ensures Windows `WM_NCHITTEST`
+/// never swallows button clicks as `HTCAPTION`, while Linux drags via `start_window_move`.
+pub fn window_titlebar_controls(prefix: &'static str) -> Div {
+    let dot_btn = |idx: usize, bg: Rgba| {
+        div()
+            .id((prefix, idx))
+            .size(px(16.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().size(px(12.)).rounded_full().bg(bg))
+    };
+
+    div()
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    dot_btn(0, theme::dot_close()).on_click(|_, window, cx| {
+                        window.remove_window();
+                        cx.quit();
+                    }),
+                )
+                .child(
+                    dot_btn(1, theme::dot_min())
+                        .on_click(|_, window, _| window.minimize_window()),
+                )
+                .child(
+                    dot_btn(2, theme::dot_max())
+                        .on_click(|_, window, _| window.zoom_window()),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag)
+                .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                    if ev.click_count == 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                }),
+        )
+}
 
 pub fn ui_icon(path: &'static str, size_px: f32, color: Rgba) -> impl IntoElement {
     svg()

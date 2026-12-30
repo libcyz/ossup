@@ -319,6 +319,24 @@ extern "C" {
     fn ossup_transfer_poll(x: *mut OssupTransferRaw, out: *mut OssupTransferStatusRaw) -> i32;
     fn ossup_transfer_cancel(x: *mut OssupTransferRaw) -> i32;
     fn ossup_transfer_destroy(x: *mut OssupTransferRaw);
+
+    fn ossup_ossutil_mkdir(
+        cfg: *const OssupCfgRaw,
+        ossutil_path: *const c_char,
+        proxy_url: *const c_char,
+        oss_uri: *const c_char,
+        err_buf: *mut c_char,
+        err_cap: usize,
+    ) -> i32;
+    fn ossup_ossutil_rm(
+        cfg: *const OssupCfgRaw,
+        ossutil_path: *const c_char,
+        proxy_url: *const c_char,
+        oss_uri: *const c_char,
+        recursive: bool,
+        err_buf: *mut c_char,
+        err_cap: usize,
+    ) -> i32;
 }
 
 #[derive(Clone, Debug)]
@@ -1349,4 +1367,102 @@ impl TransferTask {
     pub fn cancel(&self) {
         let _ = unsafe { ossup_transfer_cancel(self.ptr) };
     }
+}
+
+pub fn ossutil_mkdir(
+    ak: &str,
+    sk: &str,
+    endpoint: &str,
+    ossutil_path: &str,
+    proxy_url: Option<&str>,
+    oss_uri: &str,
+) -> Result<(), String> {
+    let mut raw_cfg: OssupCfgRaw = unsafe { std::mem::zeroed() };
+    unsafe { ossup_cfg_init(&mut raw_cfg) };
+    copy_c(&mut raw_cfg.access_key_id, ak);
+    copy_c(&mut raw_cfg.access_key_secret, sk);
+    copy_c(&mut raw_cfg.endpoint, endpoint);
+
+    let c_uri = CString::new(oss_uri).map_err(|_| "无效 OSS 路径".to_string())?;
+    let c_bin = if ossutil_path.is_empty() {
+        None
+    } else {
+        Some(CString::new(ossutil_path).map_err(|_| "无效 ossutil 路径".to_string())?)
+    };
+    let c_proxy = match proxy_url {
+        Some(p) if !p.is_empty() => {
+            Some(CString::new(p).map_err(|_| "无效代理地址".to_string())?)
+        }
+        _ => None,
+    };
+    let mut err_buf = [0 as c_char; 256];
+    let rc = unsafe {
+        ossup_ossutil_mkdir(
+            &raw_cfg,
+            c_bin.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c_proxy.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c_uri.as_ptr(),
+            err_buf.as_mut_ptr(),
+            err_buf.len(),
+        )
+    };
+    if rc < 0 {
+        let detail = c_arr(&err_buf);
+        return Err(if detail.is_empty() {
+            format_err(std::ptr::null_mut(), rc)
+        } else {
+            detail
+        });
+    }
+    Ok(())
+}
+
+pub fn ossutil_rm(
+    ak: &str,
+    sk: &str,
+    endpoint: &str,
+    ossutil_path: &str,
+    proxy_url: Option<&str>,
+    oss_uri: &str,
+    recursive: bool,
+) -> Result<(), String> {
+    let mut raw_cfg: OssupCfgRaw = unsafe { std::mem::zeroed() };
+    unsafe { ossup_cfg_init(&mut raw_cfg) };
+    copy_c(&mut raw_cfg.access_key_id, ak);
+    copy_c(&mut raw_cfg.access_key_secret, sk);
+    copy_c(&mut raw_cfg.endpoint, endpoint);
+
+    let c_uri = CString::new(oss_uri).map_err(|_| "无效 OSS 路径".to_string())?;
+    let c_bin = if ossutil_path.is_empty() {
+        None
+    } else {
+        Some(CString::new(ossutil_path).map_err(|_| "无效 ossutil 路径".to_string())?)
+    };
+    let c_proxy = match proxy_url {
+        Some(p) if !p.is_empty() => {
+            Some(CString::new(p).map_err(|_| "无效代理地址".to_string())?)
+        }
+        _ => None,
+    };
+    let mut err_buf = [0 as c_char; 256];
+    let rc = unsafe {
+        ossup_ossutil_rm(
+            &raw_cfg,
+            c_bin.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c_proxy.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c_uri.as_ptr(),
+            recursive,
+            err_buf.as_mut_ptr(),
+            err_buf.len(),
+        )
+    };
+    if rc < 0 {
+        let detail = c_arr(&err_buf);
+        return Err(if detail.is_empty() {
+            format_err(std::ptr::null_mut(), rc)
+        } else {
+            detail
+        });
+    }
+    Ok(())
 }

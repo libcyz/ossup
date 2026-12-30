@@ -88,6 +88,8 @@ pub mod ui_icons {
     pub const PIN: &str = "ui/pin.svg";
     pub const EXTERNAL: &str = "ui/external.svg";
     pub const PLUS: &str = "ui/plus.svg";
+    pub const FOLDER_PLUS: &str = "ui/folder_plus.svg";
+    pub const TRASH: &str = "ui/trash.svg";
     pub const EYE: &str = "ui/eye.svg";
     pub const EYE_OFF: &str = "ui/eye_off.svg";
     pub const WORLD_DOTS: &str = "ui/world_dots.svg";
@@ -141,6 +143,12 @@ fn load_ui_icon(path: &str) -> Option<Vec<u8>> {
             "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3"
         }
         ui_icons::PLUS => "M12 5v14M5 12h14",
+        ui_icons::FOLDER_PLUS => {
+            "M12 10v6M9 13h6M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"
+        }
+        ui_icons::TRASH => {
+            "M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"
+        }
         ui_icons::EYE => {
             "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"
         }
