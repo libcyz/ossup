@@ -292,6 +292,32 @@ jobs:
           cp -r public/spacedrive stage/ossup/spacedrive
           VCPKG_BIN="$(cygpath -m "$VCPKG_INSTALLED_DIR/$VCPKG_TARGET_TRIPLET/bin")"
           cp "$VCPKG_BIN"/*.dll stage/ossup/
+
+          # App-local Visual C++ CRT DLLs so clean Windows 10/11 machines run without
+          # installing VC_redist.x64.exe (Microsoft officially supports app-local CRT).
+          VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          CRT_DIR=""
+          if [ -x "$VSWHERE" ]; then
+            VS_DIR="$("$VSWHERE" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | tr -d '\r')"
+            if [ -n "$VS_DIR" ]; then
+              VS_DIR_UNIX="$(cygpath -u "$VS_DIR")"
+              CRT_DIR="$(find "$VS_DIR_UNIX/VC/Redist/MSVC" -maxdepth 3 -type d -path '*/x64/Microsoft.VC*.CRT' ! -iname '*debug*' ! -path '*onecore*' 2>/dev/null | sort -V | tail -n 1)"
+            fi
+          fi
+          if [ -n "$CRT_DIR" ] && [ -d "$CRT_DIR" ]; then
+            echo "Bundling VC++ CRT from $CRT_DIR"
+            cp "$CRT_DIR"/*.dll stage/ossup/
+          else
+            echo "Falling back to System32 VC++ CRT DLLs"
+            for dll in vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll msvcp140_2.dll concrt140.dll; do
+              [ -f "/c/Windows/System32/$dll" ] && cp "/c/Windows/System32/$dll" stage/ossup/
+            done
+          fi
+          test -f stage/ossup/vcruntime140.dll
+          test -f stage/ossup/vcruntime140_1.dll
+          test -f stage/ossup/msvcp140.dll
+          ls -lh stage/ossup/
+
           7z a -tzip dist-release/ossup-windows-x86_64.zip ./stage/ossup >/dev/null
           ls -lh dist-release/
 

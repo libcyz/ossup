@@ -192,5 +192,20 @@ fn main() {
         for sys in ["ws2_32", "crypt32", "advapi32", "bcrypt", "user32", "normaliz", "wldap32"] {
             println!("cargo:rustc-link-lib={sys}");
         }
+
+        let assets_dir = manifest_dir.join("assets");
+        let rc_file = assets_dir.join("ossup.rc");
+        println!("cargo:rerun-if-changed={}", rc_file.display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            assets_dir.join("icon.ico").display()
+        );
+        println!(
+            "cargo:rerun-if-changed={}",
+            assets_dir.join("ossup.manifest.xml").display()
+        );
+        embed_resource::compile(&rc_file, embed_resource::ParamsIncludeDirs([&assets_dir]))
+            .manifest_required()
+            .unwrap();
     }
 }
