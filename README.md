@@ -26,8 +26,8 @@ OSSUP 是一个原生跨平台阿里云 OSS 桌面客户端，由纯 C11 核心�
 
 前往 [Releases](https://github.com/libcyz/ossup/releases) 下载对应平台产物即可运行：
 
-- **Windows (x64)**：下载 `ossup-windows-x86_64.zip`，解压后运行 `ossup-gpui.exe`。
-- **macOS (Apple Silicon)**：下载 `ossup-macos-arm64.dmg`，拖入「应用程序」；首次打开若提示未签名，执行 `xattr -dr com.apple.quarantine "/Applications/OSSUP.app"`。
+- **Windows (x64)**：下载 `ossup-windows-x86_64.zip`，解压后运行 `ossup-gpui.exe`（已内置 `libmpv` 与 `ossutil`）。
+- **macOS (Apple Silicon)**：下载 `ossup-macos-arm64.dmg`，拖入「应用程序」（已内置 `libmpv` 与 `ossutil`）；首次打开若提示未签名，执行 `xattr -dr com.apple.quarantine "/Applications/OSSUP.app"`。
 - **Linux (x86_64)**：下载 `ossup-linux-x86_64.tar.gz`，解压后运行 `./ossup-gpui`（支持 Wayland / X11；内嵌音视频播放需系统安装 `libmpv`）。
 
 ## 本地构建

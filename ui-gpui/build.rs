@@ -152,15 +152,8 @@ fn main() {
         println!("cargo:rustc-link-lib=curl");
         println!("cargo:rustc-link-lib=crypto");
         println!("cargo:rustc-link-lib=z");
-        if mpv_enabled
-            && Command::new("pkg-config")
-                .args(["--exists", "mpv"])
-                .status()
-                .is_ok_and(|s| s.success())
-        {
-            emit_pkg_config_lib_dirs("mpv");
-            println!("cargo:rustc-link-lib=mpv");
-        }
+        #[cfg(target_os = "linux")]
+        println!("cargo:rustc-link-lib=dl");
     }
 
     #[cfg(windows)]

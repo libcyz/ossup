@@ -65,12 +65,10 @@ jobs:
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
         run: |
-          brew install cmake ninja pkg-config openssl@3
+          brew install cmake ninja pkg-config openssl@3 mpv dylibbundler
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           echo "OPENSSL_ROOT_DIR=${OPENSSL_PREFIX}" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=${OPENSSL_PREFIX}/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
-          # Keep the macOS .app self-contained without bundling 40+ Homebrew FFmpeg dylibs.
-          echo "OSSUP_ENABLE_MPV=OFF" >> "$GITHUB_ENV"
 
       - name: Cache Windows vcpkg packages
         if: runner.os == 'Windows'
@@ -91,8 +89,28 @@ jobs:
           echo "CMAKE_TOOLCHAIN_FILE=${VCPKG_DIR}/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
           echo "VCPKG_TARGET_TRIPLET=x64-windows" >> "$GITHUB_ENV"
           echo "VCPKG_INSTALLED_DIR=${VCPKG_DIR}/installed" >> "$GITHUB_ENV"
-          echo "OSSUP_ENABLE_MPV=OFF" >> "$GITHUB_ENV"
           echo "${VCPKG_DIR}/installed/x64-windows/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch libmpv (Windows)
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tmp="$(cygpath -m "$RUNNER_TEMP")"
+          url="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" \
+            https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^mpv-dev-x86_64-[0-9].*\\.7z$")) | .browser_download_url' \
+            | head -n 1)"
+          test -n "$url"
+          echo "Downloading $url"
+          curl -fsSL -o "$tmp/mpv-dev.7z" "$url"
+          mkdir -p "$tmp/mpv-dev" binaries
+          7z e -y -o"$tmp/mpv-dev" "$tmp/mpv-dev.7z" "*mpv-2.dll" >/dev/null
+          dll="$(find "$tmp/mpv-dev" -maxdepth 1 -iname "*mpv-2.dll" | head -n 1)"
+          test -f "$dll"
+          cp "$dll" binaries/libmpv-2.dll
+          ls -lh binaries/libmpv-2.dll
+          echo "$(cygpath -w "$(pwd)/binaries")" >> "$GITHUB_PATH"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -202,16 +220,26 @@ jobs:
           install -m 0755 binaries/ossutil "$APP/Contents/Resources/binaries/ossutil"
           cp -r public/spacedrive "$APP/Contents/Resources/spacedrive"
 
-          # Bundle Homebrew libcrypto into Contents/Frameworks so OSSUP.app runs standalone.
-          CRYPTO_PATH="$(otool -L "$APP/Contents/MacOS/ossup-gpui" | awk '/libcrypto/ {print $1; exit}')"
-          if [ -n "$CRYPTO_PATH" ] && [ -f "$CRYPTO_PATH" ]; then
-            CRYPTO_BASE="$(basename "$CRYPTO_PATH")"
-            cp "$CRYPTO_PATH" "$APP/Contents/Frameworks/$CRYPTO_BASE"
-            chmod 644 "$APP/Contents/Frameworks/$CRYPTO_BASE"
-            install_name_tool -id "@executable_path/../Frameworks/$CRYPTO_BASE" "$APP/Contents/Frameworks/$CRYPTO_BASE"
-            install_name_tool -change "$CRYPTO_PATH" "@executable_path/../Frameworks/$CRYPTO_BASE" "$APP/Contents/MacOS/ossup-gpui"
+          # Bundle Homebrew libmpv + libcrypto and all transitive dylibs into Contents/Frameworks.
+          MPV_DYLIB="$(brew --prefix mpv)/lib/libmpv.2.dylib"
+          test -f "$MPV_DYLIB"
+          cp -L "$MPV_DYLIB" "$APP/Contents/Frameworks/libmpv.2.dylib"
+          chmod 644 "$APP/Contents/Frameworks/libmpv.2.dylib"
+          install_name_tool -id "@executable_path/../Frameworks/libmpv.2.dylib" "$APP/Contents/Frameworks/libmpv.2.dylib"
+
+          dylibbundler -of -cd -b \
+            -s "$(brew --prefix)/lib" \
+            -x "$APP/Contents/MacOS/ossup-gpui" \
+            -x "$APP/Contents/Frameworks/libmpv.2.dylib" \
+            -d "$APP/Contents/Frameworks" \
+            -p "@executable_path/../Frameworks/"
+
+          chmod 644 "$APP/Contents/Frameworks"/*.dylib
+          otool -L "$APP/Contents/MacOS/ossup-gpui" "$APP/Contents/Frameworks/libmpv.2.dylib"
+          if otool -L "$APP/Contents/MacOS/ossup-gpui" "$APP/Contents/Frameworks/libmpv.2.dylib" | grep -q '/opt/homebrew/'; then
+            echo "ERROR: unbundled Homebrew dependency detected" >&2
+            exit 1
           fi
-          otool -L "$APP/Contents/MacOS/ossup-gpui"
 
           # Generate macOS AppIcon.icns from the Liquid Glass PNG icon.
           ICONSET="stage/AppIcon.iconset"
@@ -244,6 +272,9 @@ jobs:
           </plist>
           EOF
 
+          for f in "$APP/Contents/Frameworks"/*.dylib; do
+            codesign --force --sign - "$f"
+          done
           codesign --force --deep --sign - "$APP"
           mkdir -p dmg-root
           cp -R "$APP" dmg-root/
@@ -257,6 +288,7 @@ jobs:
           mkdir -p dist-release stage/ossup/binaries
           cp ui-gpui/target/release/ossup-gpui.exe stage/ossup/ossup-gpui.exe
           cp binaries/ossutil.exe stage/ossup/binaries/ossutil.exe
+          cp binaries/libmpv-2.dll stage/ossup/libmpv-2.dll
           cp -r public/spacedrive stage/ossup/spacedrive
           VCPKG_BIN="$(cygpath -m "$VCPKG_INSTALLED_DIR/$VCPKG_TARGET_TRIPLET/bin")"
           cp "$VCPKG_BIN"/*.dll stage/ossup/
@@ -304,6 +336,6 @@ jobs:
           body: |
             OSSUP — 纯 C11 核心 + GPUI 原生跨平台阿里云 OSS 客户端
 
-            - **Windows (x64)**：下载 `ossup-windows-x86_64.zip` 解压后运行 `ossup-gpui.exe`。
-            - **macOS (Apple Silicon)**：下载 `ossup-macos-arm64.dmg`，将 `OSSUP.app` 拖入「应用程序」。首次打开若提示无法验证开发者，执行 `xattr -dr com.apple.quarantine "/Applications/OSSUP.app"` 或在「系统设置 → 隐私与安全性」点击「仍要打开」。
-            - **Linux (x86_64)**：下载 `ossup-linux-x86_64.tar.gz` 解压后运行 `./ossup-gpui`（同时支持 Wayland 与 X11；视频/音频内嵌播放需系统安装 `libmpv`）。
+            - **Windows (x64)**：下载 `ossup-windows-x86_64.zip` 解压后运行 `ossup-gpui.exe`（已内置 `libmpv` 与 `ossutil`，开箱即用）。
+            - **macOS (Apple Silicon)**：下载 `ossup-macos-arm64.dmg`，将 `OSSUP.app` 拖入「应用程序」（已内置 `libmpv` 与 `ossutil`）。首次打开若提示无法验证开发者，执行 `xattr -dr com.apple.quarantine "/Applications/OSSUP.app"` 或在「系统设置 → 隐私与安全性」点击「仍要打开」。
+            - **Linux (x86_64)**：下载 `ossup-linux-x86_64.tar.gz` 解压后运行 `./ossup-gpui`（同时支持 Wayland 与 X11；内嵌音视频播放需系统安装 `libmpv`）。
